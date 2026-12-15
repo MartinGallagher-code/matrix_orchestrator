@@ -9,6 +9,23 @@ All notable changes to this project are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project uses [semantic versioning](https://semver.org/).
 
+## [1.12.1] - 2026-12-15
+
+A contributor licence agreement (shared_tools ticket MX-008). Docs only;
+nothing `mx` does changed.
+
+### Added
+
+- **`CLA.md`, the contributor licence agreement.** matrix-orchestrator is
+  GPL-3.0-or-later and may also be offered under commercial licences, so
+  every pull request now needs its author's agreement to it, which lets a
+  contribution be offered both ways; contributors keep their copyright. It
+  is shared_tools' `templates/CLA.md`, unchanged.
+- **`CONTRIBUTING.md`**, which says how to agree and how a change is made
+  here, and a pull request template that carries the line that agrees.
+  README has a *Contributing* section, and the sdist ships `CLA.md` and
+  `CONTRIBUTING.md` beside `LICENSE` and the README.
+
 ## [1.12.0] - 2026-11-16
 
 The `--remote-dir` is checked on every host before mx writes to it, runs
