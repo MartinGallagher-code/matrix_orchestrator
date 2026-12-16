@@ -316,9 +316,12 @@ with** — read off its own stamp — so `mx reload` takes no `--interval`,
 `--workers` or `--streams` of its own. Changing those is a different kind
 of change, and still a `mx stop && mx start`.
 
-Pass `--bind` if the run was started with it, so the matrix is retargeted
-the way it was deployed, and `--dry-run` to see the ssh and scp it would
-run. A host that is in the matrix but not running is started; one running
+The `--bind` a run was started with is read off the stamps too: reload
+retargets the matrix the same way without being told, and refuses, changing
+nothing, a `--bind` (or `IPERF_BIND`) other than the one the agents were
+started with, since an agent restarted with its own `--bind` and a matrix
+retargeted another way cannot start. Pass `--dry-run` to see the ssh and
+scp it would run. A host that is in the matrix but not running is started; one running
 without a stamp (started by an older `mx`, or by hand) is reported and
 left alone, since its flags cannot be known. **Removing** a host from the
 matrix is the one edit reload cannot finish for you: it restarts everyone

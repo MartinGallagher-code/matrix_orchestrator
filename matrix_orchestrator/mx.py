@@ -66,7 +66,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from queue import Empty, Queue
 
-VERSION = "1.12.2"
+VERSION = "1.12.3"
 
 # ---------------------------------------------------------------------------
 # Wire format
@@ -3838,6 +3838,44 @@ def _interval_of(flags, default=DEFAULT_INTERVAL):
     return default
 
 
+def _reload_bind(args, seen):
+    """Settle reload's --bind against the one the agents were started with,
+    before anything is changed. A restarted agent is launched with the flags
+    in its stamp, --bind among them, so the matrix it is given must be
+    retargeted the same way: one retargeted for another --bind, or not at
+    all, is a matrix that tells its peers to reach it where it does not
+    listen, and every agent refused to start (MX-011). So --bind left out
+    is taken from the stamps, and one that differs from theirs is refused.
+    Returns False, having said why, when reload must change nothing."""
+    started = {}
+    for host, info in seen.items():
+        if info.get("fp"):
+            bind = _flag_value(shlex.split(info.get("flags", "")), "--bind", "")
+            started.setdefault(bind, []).append(host)
+    if not started:
+        return True
+    if len(started) > 1:
+        log("[mx] the agents were started with different --bind values (%s) "
+            "-- nothing was changed; `mx stop`, then `mx start` with one"
+            % "; ".join("%s: %s" % (repr(b) if b else "none", ", ".join(h))
+                        for b, h in sorted(started.items())))
+        return False
+    (bind,) = started
+    given = getattr(args, "bind", "") or ""
+    if not given and bind:
+        args.bind = bind
+        log("[mx] --bind %r, as the agents were started" % bind)
+    elif given != bind:
+        log("[mx] the agents were started %s, and this reload asks for "
+            "--bind %r -- nothing was changed. Reload %s, or `mx stop`, then "
+            "`mx start --bind %s`"
+            % ("with --bind %r" % bind if bind else "without --bind", given,
+               "with --bind %r" % bind if bind else "without --bind",
+               shlex.quote(given)))
+        return False
+    return True
+
+
 def cmd_reload(args):
     """Make a running fleet match an edited matrix: push it where it will be
     picked up, and restart only the hosts whose own configuration changed.
@@ -3850,23 +3888,24 @@ def cmd_reload(args):
     m = load_matrix(args.matrix)
     fleet = Fleet(m, args)
     agent_src = _agent_source()
+    # Ask every host what it is running *before* changing anything: the
+    # stamps are the only record of it, and a restart overwrites the one
+    # it belongs to.
+    seen = {}
+
+    def probe(host):
+        rc, out = fleet.sh(host, _dir_guard(fleet)
+                           + _probe_block(fleet.dir))
+        seen[host] = _parse_stamp(out)
+        return (rc, "" if rc == 0 else out)
+
+    if fleet.each(probe, "checking %d host(s)" % len(m.hosts), quiet=True):
+        log("[mx] could not reach every host -- nothing was changed")
+        return 1
+    if not _reload_bind(args, seen):
+        return 1
     matrix_src, staged, tmpdir = _stage_matrix(fleet, args, m)
     try:
-        # Ask every host what it is running *before* changing anything: the
-        # stamps are the only record of it, and a restart overwrites the one
-        # it belongs to.
-        seen = {}
-
-        def probe(host):
-            rc, out = fleet.sh(host, _dir_guard(fleet)
-                               + _probe_block(fleet.dir))
-            seen[host] = _parse_stamp(out)
-            return (rc, "" if rc == 0 else out)
-
-        if fleet.each(probe, "checking %d host(s)" % len(m.hosts), quiet=True):
-            log("[mx] could not reach every host -- nothing was changed")
-            return 1
-
         restart, relaunch, keep, unstamped = [], [], [], []
         for host in m.hosts:
             info = seen.get(host, {})
