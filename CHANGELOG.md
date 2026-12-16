@@ -9,6 +9,29 @@ All notable changes to this project are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project uses [semantic versioning](https://semver.org/).
 
+## [1.13.5] - 2026-12-16
+
+`mx check` counts hosts, not caps, and says what an unpaced matrix and
+`--workers auto` really are (shared_tools ticket MX-018, found while
+writing the mx book, MX-009).
+
+### Fixed
+
+- **A host over both caps is one host.** On four hosts over both
+  `--nic-gbps` and `--nic-mpps`, `mx check` said "NOT admissible: 8
+  host(s)"; it now says 4.
+- **The workers note matches what the agents run.** It said `--workers
+  auto` runs one per core; it now says one per core, up to 8, and no more
+  than a host's flows + 1, as the agent chooses them.
+- **An unpaced matrix gets one account.** For an all-`max` matrix the check
+  said the caps "cannot be checked", tabulated every host at 0 pps, then
+  said "admissible against the caps you gave" (or asked for caps). It now
+  says there is no load to tabulate or check, and stops there. A matrix
+  with some unpaced flows says the loads are the paced flows' alone, and is
+  admissible "for the paced flows".
+- **No double blank line** before the fleet total when caps are given and
+  none is exceeded.
+
 ## [1.13.4] - 2026-12-16
 
 `mx export --json` writes nothing but JSON, and `--raw` keeps the mean and

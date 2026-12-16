@@ -97,6 +97,57 @@ test_check_flags_over_capacity() {
     assert_contains "$RUN_OUT" "NIC packet rate" || return 1
 }
 
+test_check_counts_a_host_over_both_caps_once() {
+    # MX-018: four hosts over both caps were "8 host(s)".
+    write_servers 5300 a b c d > /dev/null
+    run_mx gen --servers servers.txt --pps 100000 --tx-size 1400
+    run_mx check --nic-gbps 1 --nic-mpps 0.05
+    assert_status 1 "$RUN_RC" || return 1
+    assert_contains "$RUN_OUT" "NOT admissible: 4 host(s) over the caps you gave" || return 1
+}
+
+test_check_says_what_auto_workers_will_run() {
+    # MX-018: the note said auto runs one worker per core, but it stops at
+    # MAX_AUTO_WORKERS, and at a host's flows + 1.
+    write_servers 5300 a b c > /dev/null
+    run_mx gen --servers servers.txt --pps 1000
+    run_mx check
+    assert_status 0 "$RUN_RC" || return 1
+    local note
+    note=$(printf '%s\n' "$RUN_OUT" | sed -n '/note:/,$p' | tr -s ' \n' ' ')
+    assert_contains "$note" "runs one per core, up to 8, and no more than a host's flows + 1" \
+        || return 1
+    assert_not_contains "$note" "200k x cores" || return 1
+}
+
+test_check_gives_an_unpaced_matrix_one_account() {
+    # MX-018: an all-max matrix was "cannot be checked", then a table of
+    # hosts at 0 pps, then "admissible against the caps you gave".
+    write_servers 5300 a b c > /dev/null
+    run_mx gen --servers servers.txt --pps max
+    run_mx check --nic-gbps 10
+    assert_status 0 "$RUN_RC" || return 1
+    assert_contains "$RUN_OUT" "every flow is unpaced ('max')" || return 1
+    assert_not_contains "$RUN_OUT" "admissible" || return 1
+    assert_not_contains "$RUN_OUT" " 0 pps" "no table of nothing" || return 1
+    run_mx check
+    assert_not_contains "$RUN_OUT" "no caps given" "nothing to give caps for" || return 1
+}
+
+test_check_prints_no_double_blank_lines() {
+    # MX-018: with caps given and none exceeded, two blank lines.
+    write_servers 5300 a b c > /dev/null
+    run_mx gen --servers servers.txt --pps 1000
+    local caps
+    for caps in "" "--nic-gbps 100" "--nic-gbps 0.001"; do
+        # shellcheck disable=SC2086
+        run_mx check $caps
+        printf '%s\n' "$RUN_OUT" | awk 'NR > 1 && $0 == "" && prev == "" {bad = 1}
+                                        {prev = $0} END {exit bad}' || {
+            echo "two blank lines in a row with caps '$caps'" >&2; return 1; }
+    done
+}
+
 test_check_counts_both_directions() {
     # Every request out is a reply back, so a host's ingress load is not
     # just what the matrix column says.
@@ -256,6 +307,10 @@ run_test test_gen_rejects_duplicate_servers
 run_test test_hand_edited_matrix_round_trips
 run_test test_check_flags_over_capacity
 run_test test_check_counts_both_directions
+run_test test_check_counts_a_host_over_both_caps_once
+run_test test_check_says_what_auto_workers_will_run
+run_test test_check_gives_an_unpaced_matrix_one_account
+run_test test_check_prints_no_double_blank_lines
 run_test test_missing_matrix_says_how_to_make_one
 run_test test_bad_cell_is_reported_with_its_location
 run_test test_peers_builds_an_exactly_k_regular_graph
