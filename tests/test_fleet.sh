@@ -81,6 +81,71 @@ test_start_refuses_to_double_start() {
     run_mx stop
 }
 
+test_a_second_start_changes_nothing_on_a_running_fleet() {
+    # MX-010: the second start used to copy its agent and matrix over the
+    # running fleet's before it found the agents running and refused.
+    setup_fleet "$(pick_port)" --pps 500 || return 1
+    run_mx start --interval 2 --duration 30
+    assert_status 0 "$RUN_RC" || return 1
+    local h
+    for h in 127.0.0.1 127.0.0.2; do
+        cp "$(host_dir "$h")/matrix.csv" "$TEST_TMPDIR/$h.matrix" || return 1
+    done
+    run_mx gen --servers servers.txt --pps 900
+    assert_status 0 "$RUN_RC" "a different matrix" || return 1
+    run_mx start --interval 2 --duration 30
+    assert_status 1 "$RUN_RC" "a second start must fail" || { run_mx stop; return 1; }
+    assert_contains "$RUN_OUT" "already running -- mx stop first" || { run_mx stop; return 1; }
+    assert_not_contains "$RUN_OUT" "copy failed" || { run_mx stop; return 1; }
+    for h in 127.0.0.1 127.0.0.2; do
+        if ! cmp -s "$TEST_TMPDIR/$h.matrix" "$(host_dir "$h")/matrix.csv"; then
+            echo "the running fleet's matrix.csv on $h was replaced" >&2
+            run_mx stop; return 1
+        fi
+        if compgen -G "$(host_dir "$h")/.mx-stage.*" > /dev/null; then
+            echo "a staging directory was left on $h" >&2
+            run_mx stop; return 1
+        fi
+    done
+    run_mx stop
+}
+
+test_a_second_start_prepares_no_data_file_on_a_running_fleet() {
+    setup_fleet "$(pick_port)" --pps 200 --disk requests || return 1
+    run_mx start --interval 2 --duration 30 --disk-size 1M
+    assert_status 0 "$RUN_RC" || return 1
+    local before after
+    before=$(wc -c < "$(host_dir 127.0.0.1)/disk.dat")
+    run_mx start --interval 2 --duration 30 --disk-size 2M
+    assert_status 1 "$RUN_RC" "a second start must fail" || { run_mx stop; return 1; }
+    assert_contains "$RUN_OUT" "already running -- mx stop first" || { run_mx stop; return 1; }
+    after=$(wc -c < "$(host_dir 127.0.0.1)/disk.dat")
+    assert_eq "$before" "$after" "the running agent's data file is left as it was" \
+        || { run_mx stop; return 1; }
+    run_mx stop
+}
+
+test_a_second_start_still_starts_a_host_that_is_not_running() {
+    setup_fleet "$(pick_port)" --pps 500 || return 1
+    run_mx start --interval 2 --duration 30
+    assert_status 0 "$RUN_RC" || return 1
+    local pid
+    pid=$(cat "$(host_dir 127.0.0.2)/agent.pid")
+    kill "$pid" 2>/dev/null
+    local i=0
+    while kill -0 "$pid" 2>/dev/null && [ $i -lt 40 ]; do sleep 0.25; i=$((i+1)); done
+    run_mx start --interval 2 --duration 30
+    assert_status 1 "$RUN_RC" "alpha is still running" || { run_mx stop; return 1; }
+    assert_contains "$RUN_OUT" "alpha  already running" || { run_mx stop; return 1; }
+    assert_not_contains "$RUN_OUT" "beta  already running" || { run_mx stop; return 1; }
+    pid=$(cat "$(host_dir 127.0.0.2)/agent.pid")
+    if ! kill -0 "$pid" 2>/dev/null; then
+        echo "beta, which was not running, was not started again" >&2
+        run_mx stop; return 1
+    fi
+    run_mx stop
+}
+
 test_summarize_collects_from_the_hosts() {
     setup_fleet "$(pick_port)" --pps 1000 --tx-size 128 --rx-size 256 || return 1
     run_mx start --interval 2 --duration 30
@@ -1443,6 +1508,9 @@ run_test test_start_deploys_agent_and_matrix
 run_test test_start_returns_instead_of_hanging_on_the_agent
 run_test test_status_shows_running_then_not_running
 run_test test_start_refuses_to_double_start
+run_test test_a_second_start_changes_nothing_on_a_running_fleet
+run_test test_a_second_start_prepares_no_data_file_on_a_running_fleet
+run_test test_a_second_start_still_starts_a_host_that_is_not_running
 run_test test_summarize_collects_from_the_hosts
 run_test test_logs_are_collected
 run_test test_stop_leaves_the_data_behind

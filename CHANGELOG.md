@@ -9,6 +9,28 @@ All notable changes to this project are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project uses [semantic versioning](https://semver.org/).
 
+## [1.12.2] - 2026-12-16
+
+A second `mx start` on a running fleet changes nothing there (shared_tools
+ticket MX-010, found while writing the mx book, MX-009).
+
+### Fixed
+
+- **`mx start` on a fleet that is already running copies nothing over it.**
+  It used to copy its agent and matrix to every host, and with `--disk`
+  prepare their data files, and only then find the agents running and
+  refuse: the running fleet's `mx.py`, `matrix.csv` and `disk.dat` were
+  replaced with the second start's, so the files on the hosts no longer
+  described the run. Now the copy is moved into place, and the data file
+  prepared, only after the same check the launch makes, under the
+  directory's lock: a host whose agent is running keeps its files, the
+  staging copy is removed, and the host is refused as before ("already
+  running -- mx stop first"). A host whose lock another start or reload
+  holds at that moment is refused the same way, with that message, so two
+  starts at once still leave one agent on every host. A host that is not
+  running is copied to and started as it was. `mx reload`, which copies to the hosts it is about to
+  restart, is unchanged.
+
 ## [1.12.1] - 2026-12-15
 
 A contributor licence agreement (shared_tools ticket MX-008). Docs only;

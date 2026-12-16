@@ -38,7 +38,8 @@ mx run --for 60
 
 If `start` fails on any host, `run` stops the hosts it did start and exits
 1, so half a fleet is not left sending. A host that failed because an agent
-was already running there keeps that agent.
+was already running there keeps that agent, and the files it runs from:
+`start` copies nothing to such a host, and prepares no data file there.
 
 Not sure what to ask for? `mx hints` turns a goal into the command that
 gets you there.
