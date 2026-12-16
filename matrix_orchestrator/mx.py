@@ -1441,7 +1441,7 @@ def _worker_loop(wid, view, me, cfg, flow_specs, stop, queue):
     last_report = monotonic()
     next_report = next_tick(last_report)
     deadline = last_report + cfg["duration"] if cfg["duration"] > 0 else None
-    parent = os.getppid()
+    parent = cfg.get("parent") or os.getppid()
 
     while not stop.is_set():
         now = monotonic()
@@ -2372,10 +2372,15 @@ def cmd_agent(args):
         # Before any worker forks, so they all inherit the raised limit.
         raise_fd_limit(len(specs), disk_fds)
 
+    # "parent": the agent's pid, taken here, before any worker forks. A
+    # worker that asked getppid() for it once its setup was done got init's,
+    # or a subreaper's, when the agent had died meanwhile -- and then never
+    # saw its parent change, and sent until --duration (MX-026).
     cfg = {"sndbuf": args.sndbuf, "rcvbuf": args.rcvbuf, "bind_ip": bind_ip,
            "interval": args.interval, "duration": args.duration,
            "nlayers": lay.layers if lay else 1,
-           "dwell": lay.dwell if lay else 0.0}
+           "dwell": lay.dwell if lay else 0.0,
+           "parent": os.getpid()}
 
     # The disk file is made ready here, in the parent, before any worker
     # forks: every worker then opens its own handle on a file that is

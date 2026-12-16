@@ -13,7 +13,8 @@ project uses [semantic versioning](https://semver.org/).
 
 `mx doctor` fails on the problems it finds, and checks what the run will
 need (shared_tools ticket MX-013, found while writing the mx book,
-MX-009).
+MX-009); and a worker whose agent died before it had started stops
+(MX-026).
 
 ### Added
 
@@ -34,6 +35,13 @@ MX-009).
   version and pass it.
 - **The disk check uses `--disk-size`**, where it always assumed 1 GB, and
   **the open-file check counts `--streams`**, which it ignored.
+- **A worker whose agent died before it had started stops.** A worker
+  stops when its agent goes, by watching for its parent to change; but it
+  learnt who its parent was only once its setup was done. An agent killed
+  before then (a busy host, a `kill` straight after `mx start`) had already
+  left it to be adopted, so it took the adopter for its parent and sent
+  until `--duration`, which `mx run` does not give. The agent now tells
+  each worker its pid before it forks them.
 
 ## [1.12.4] - 2026-12-16
 

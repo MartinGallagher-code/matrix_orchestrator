@@ -568,6 +568,66 @@ EOF
     assert_status 0 $? "per-host rate is a time average, not a sum of layers" || return 1
 }
 
+# children_of PID -- the pids whose parent is PID, from /proc (the 3.6 CI
+# image has no pgrep).
+children_of() {
+    local e st ppid
+    for e in /proc/[0-9]*; do
+        st=$(cat "$e/stat" 2>/dev/null) || continue
+        read -r _ ppid _ <<< "${st##*) }"
+        [ "$ppid" = "$1" ] && echo "${e##*/}"
+    done
+}
+
+test_a_worker_whose_agent_died_before_it_started_stops() {
+    # MX-026: a worker took its parent from getppid() once its setup was
+    # done. An agent killed before then had already left it to be adopted,
+    # so it took the adopter for its parent, never saw that change, and sent
+    # until --duration. Here each worker is held back a second -- a busy
+    # host -- and its agent is killed meanwhile: the workers must stop.
+    local p; p=$(pick_port)
+    write_servers "$p" alpha beta > /dev/null
+    run_mx gen --servers servers.txt --pps 300
+    assert_status 0 "$RUN_RC" || return 1
+    cat > slow_agent.py <<'EOF'
+import importlib.util, sys, time
+spec = importlib.util.spec_from_file_location("mx", sys.argv[1])
+mx = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mx)
+loop = mx._worker_loop
+def slow(*args):
+    time.sleep(1.0)
+    return loop(*args)
+mx._worker_loop = slow
+sys.exit(mx.main(sys.argv[2:]))
+EOF
+    python3 slow_agent.py "$MX" agent --matrix matrix.csv --host alpha \
+        --report alpha.csv --interval 2 --duration 30 --workers 2 \
+        > alpha.log 2>&1 &
+    local agent=$! kids="" n=0 k left=""
+    while [ $n -lt 300 ]; do
+        kids=$(children_of "$agent")
+        [ "$(printf '%s\n' "$kids" | grep -c .)" -ge 2 ] && break
+        sleep 0.01
+        n=$((n + 1))
+    done
+    kill -KILL "$agent"
+    wait "$agent" 2>/dev/null
+    [ -n "$kids" ] || { echo "the agent started no workers" >&2; cat alpha.log >&2; return 1; }
+    sleep 3
+    for k in $kids; do
+        if [ -r "/proc/$k/status" ] && ! grep -q '^State:[[:space:]]*Z' "/proc/$k/status"; then
+            left="$left $k"
+        fi
+    done
+    if [ -n "$left" ]; then
+        echo "3 s after their agent was killed, its workers still run:$left" >&2
+        # shellcheck disable=SC2086
+        kill -KILL $left
+        return 1
+    fi
+}
+
 run_test test_two_agents_hit_the_target_rate
 run_test test_multiple_workers_share_the_port_and_the_flows
 run_test test_one_row_per_peer_per_interval_however_many_workers
@@ -593,4 +653,5 @@ run_test test_summarize_reports_pps_gbps_loss_and_hints
 run_test test_summarize_writes_grids
 run_test test_agent_refuses_a_host_not_in_the_matrix
 run_test test_unpaced_flows_send_as_fast_as_they_can
+run_test test_a_worker_whose_agent_died_before_it_started_stops
 report_tests
