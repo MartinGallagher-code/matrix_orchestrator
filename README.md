@@ -558,6 +558,10 @@ Before you blame the network, check what you asked for was possible:
 mx check --nic-gbps 25 --nic-mpps 15
 ```
 
+It names each host over a cap and counts it once, however many caps it is
+over. An all-`max` matrix has no load to check, and `mx check` says so;
+one with some `max` cells checks the paced flows alone.
+
 ## How fast can it go
 
 Packet rate is CPU work, and in Python one process is one GIL. So the

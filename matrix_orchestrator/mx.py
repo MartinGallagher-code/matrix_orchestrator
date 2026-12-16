@@ -66,7 +66,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from queue import Empty, Queue
 
-VERSION = "1.13.4"
+VERSION = "1.13.5"
 
 # ---------------------------------------------------------------------------
 # Wire format
@@ -3364,11 +3364,20 @@ def cmd_check(args):
             % (lay.layers, lay.peers, lay.dwell,
                "at least once (equal layers)" if lay.fill else "once",
                fmt_secs(lay.cycle())))
+    capped = bool(args.nic_gbps or args.nic_mpps)
+    if unpaced and unpaced == len(m.rates):
+        # Every flow unpaced: there is no load to tabulate or to hold
+        # against a cap, and a table of 0 pps followed by "admissible"
+        # said the opposite (MX-018).
+        log("  every flow is unpaced ('max'): the offered load is whatever "
+            "the senders manage, so there is no load here to tabulate%s"
+            % (", or to check against the caps you gave" if capped else ""))
+        log("  run it and read `mx summarize` for what the hosts carried")
+        return 0
     if unpaced:
-        log("  %d flows are unpaced ('max'): offered load is whatever the "
-            "senders manage, so the caps below cannot be checked" % unpaced)
+        log("  %d of %d flows are unpaced ('max'): the loads below leave them "
+            "out, so they are the paced flows' alone" % (unpaced, len(m.rates)))
 
-    problems = 0
     rows = []
     for h in m.hosts:
         out_pps, in_pps = egress_pps[h], ingress_pps[h]
@@ -3415,36 +3424,50 @@ def cmd_check(args):
                 "unless raised), so a host's queue depth is --workers x "
                 "--disk-depth; a high-latency disk needs it deep")
 
-    if args.nic_gbps or args.nic_mpps:
-        log("")
+    # A host over both caps is one host over the caps, not two (MX-018).
+    over = []
+    lines = []
+    if capped:
         cap_bps = (args.nic_gbps or 0) * 1e9
         cap_pps = (args.nic_mpps or 0) * 1e6
         for h, pps, out_bps, in_bps in rows:
             if cap_bps and max(out_bps, in_bps) > cap_bps:
-                log("  OVER CAPACITY %s: %s out / %s in > %s NIC"
-                    % (h, fmt_gbps(out_bps), fmt_gbps(in_bps), fmt_gbps(cap_bps)))
-                problems += 1
+                lines.append("  OVER CAPACITY %s: %s out / %s in > %s NIC"
+                             % (h, fmt_gbps(out_bps), fmt_gbps(in_bps),
+                                fmt_gbps(cap_bps)))
+                over.append(h)
             if cap_pps and pps > cap_pps:
-                log("  OVER CAPACITY %s: %s > %s NIC packet rate"
-                    % (h, fmt_pps(pps), fmt_pps(cap_pps)))
-                problems += 1
+                lines.append("  OVER CAPACITY %s: %s > %s NIC packet rate"
+                             % (h, fmt_pps(pps), fmt_pps(cap_pps)))
+                over.append(h)
+    if lines:
+        log("")
+        for line in lines:
+            log(line)
 
     total_pps = sum(v for v in egress_pps.values())
     log("")
-    log("  fleet offered: %s requests + the same rate in replies"
-        % fmt_pps(total_pps))
-    if problems:
-        log("  NOT admissible: %d host(s) over the caps you gave" % problems)
+    log("  fleet offered: %s requests + the same rate in replies%s"
+        % (fmt_pps(total_pps), ", and the unpaced flows" if unpaced else ""))
+    if over:
+        log("  NOT admissible: %d host(s) over the caps you gave"
+            % len(set(over)))
         log("  fix it: lower --pps in `mx gen`, or shrink --tx-size/--rx-size")
         return 1
-    if args.nic_gbps or args.nic_mpps:
-        log("  admissible against the caps you gave")
+    if capped:
+        log("  admissible against the caps you gave%s"
+            % (", for the paced flows" if unpaced else ""))
     else:
         log("  no caps given -- pass --nic-gbps and/or --nic-mpps to check them")
     log("")
-    log("  note: one agent worker process sustains roughly 200k packets/sec of")
-    log("        request+reply. `--workers auto` (the default) runs one per")
-    log("        core, so a host's own ceiling is about 200k x cores.")
+    # As resolve_workers chooses them: one per core up to MAX_AUTO_WORKERS,
+    # and never more than the host's flows + 1 (MX-018).
+    _wrap("  note: ", "one agent worker process sustains roughly %s of "
+          "request+reply. `--workers auto` (the default) runs one per core, "
+          "up to %d, and no more than a host's flows + 1 (`--streams` adds "
+          "flows), so a host's own ceiling is about %s x the smallest of "
+          "those." % (fmt_pps(WORKER_PPS), MAX_AUTO_WORKERS,
+                      fmt_pps(WORKER_PPS)))
     return 0
 
 
