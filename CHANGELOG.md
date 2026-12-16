@@ -9,6 +9,23 @@ All notable changes to this project are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project uses [semantic versioning](https://semver.org/).
 
+## [1.13.7] - 2026-12-16
+
+A bad `MX_JOBS` and a reader that goes away get mx's own handling, not a
+Python traceback (shared_tools ticket MX-020, found while writing the mx
+book, MX-009).
+
+### Fixed
+
+- **A bad `MX_JOBS` no longer breaks every command.** It was turned into a
+  number while the parser was built, so `MX_JOBS=x` ended every command,
+  `mx --help` included, in a traceback. The help now prints, and a command
+  that runs stops with status 2 and "argument --jobs: wants a whole number
+  of hosts at a time, from --jobs or the MX_JOBS variable (got 'x')".
+- **`mx summarize | head -1` ends quietly.** A reader that closes the pipe
+  early ended mx in `BrokenPipeError`. mx now stops at once, without a
+  traceback, with status 141, as a tool killed by SIGPIPE does.
+
 ## [1.13.6] - 2026-12-16
 
 `mx help` lists every environment variable mx reads, and `--top` and

@@ -110,6 +110,42 @@ test_summarize_without_reports_explains_itself() {
     assert_contains "$RUN_OUT" "mx status" "the error suggests the next step" || return 1
 }
 
+test_a_bad_mx_jobs_is_an_error_not_a_traceback() {
+    # MX-020: MX_JOBS was turned into a number while the parser was built,
+    # so a bad one broke every command, --help included, with a traceback.
+    MX_JOBS=x run_mx --help
+    assert_status 0 "$RUN_RC" "the help still prints" || return 1
+    assert_contains "$RUN_OUT" "usage: mx" || return 1
+    MX_JOBS=x run_mx status
+    assert_status 2 "$RUN_RC" || return 1
+    assert_contains "$RUN_OUT" "MX_JOBS variable (got 'x')" "the error names it" || return 1
+    assert_not_contains "$RUN_OUT" "Traceback" || return 1
+    MX_JOBS=3 run_mx status --dry-run
+    assert_not_contains "$RUN_OUT" "--jobs" "a good one is taken as before" || return 1
+}
+
+test_a_reader_that_goes_away_gets_no_traceback() {
+    # MX-020: `mx summarize | head -1` ended in BrokenPipeError. The reader
+    # is gone before mx writes a line, so the write fails every time.
+    write_servers 5300 a b > /dev/null
+    run_mx gen --servers servers.txt --pps 100
+    local cmd
+    for cmd in help check; do
+        # shellcheck disable=SC2086
+        python3 - "$MX" $cmd <<'EOF' || { echo "mx $cmd" >&2; return 1; }
+import os, subprocess, sys
+r, w = os.pipe()
+os.close(r)
+p = subprocess.run([sys.executable] + sys.argv[1:], stdout=w,
+                   stderr=subprocess.PIPE)
+os.close(w)
+err = p.stderr.decode()
+assert "Traceback" not in err and "BrokenPipe" not in err, err
+assert p.returncode == 141, p.returncode
+EOF
+    done
+}
+
 test_full_help_lists_every_environment_variable() {
     # MX-019: MX_ALLOW_SHARED_REMOTE_DIR, MX_SSH and MX_SCP were read but
     # not listed. The list is checked against what the source reads, so a
@@ -179,6 +215,8 @@ test_version_is_bumped_and_consistent_everywhere() {
 run_test test_version_is_bumped_and_consistent_everywhere
 run_test test_full_help_lists_every_switch_of_every_command
 run_test test_full_help_lists_every_environment_variable
+run_test test_a_bad_mx_jobs_is_an_error_not_a_traceback
+run_test test_a_reader_that_goes_away_gets_no_traceback
 run_test test_top_and_top_hosts_show_their_defaults
 run_test test_bare_invocation_points_somewhere
 run_test test_every_command_is_dispatchable_and_documented
