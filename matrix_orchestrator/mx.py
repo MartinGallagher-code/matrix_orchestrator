@@ -66,7 +66,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from queue import Empty, Queue
 
-VERSION = "1.13.3"
+VERSION = "1.13.4"
 
 # ---------------------------------------------------------------------------
 # Wire format
@@ -5750,6 +5750,13 @@ def cmd_export(args):
 
         # Derived from more than one row, so they have no per-interval
         # meaning and are written once per host in either mode.
+        if args.raw:
+            # A host row carries no mean or max RTT: those come from its
+            # flows' rows, so --raw writes them once per host, as the
+            # windowed export does, rather than not at all (MX-017).
+            for test in ("rtt_avg", "rtt_max"):
+                if h[test] > 0:
+                    out.add(test, host, h[test])
         if h["sent"] > 0:
             # What this host's own requests put on the wire, framing
             # included: known from its own rows alone.
@@ -5870,9 +5877,14 @@ def cmd_export(args):
     if missing:
         header.append("# %d host(s) in the matrix never reported at all: %s"
                       % (len(missing), " ".join(missing[:8])))
-    lines = (header +
-             (out.json_lines(not args.no_meta) if args.json
-              else out.tsv_lines(not args.no_meta)))
+    # NDJSON is objects and nothing else: the header goes to stderr, so a
+    # JSON reader can take every line of the file (MX-017).
+    if args.json:
+        for line in header:
+            sys.stderr.write(line + "\n")
+        lines = out.json_lines(not args.no_meta)
+    else:
+        lines = header + out.tsv_lines(not args.no_meta)
 
     if stdout:
         for line in lines:
