@@ -386,6 +386,15 @@ core. When `agent` approaches 100%, that worker is the ceiling and you
 are measuring the tool rather than the network — add workers if the host
 has spare cores, or add hosts. `mx summarize` says so in as many words.
 
+The hints name the host they are about, with its own figures. A host that
+loses at least 1% of its round trips, and three times what the median host
+loses, is named, with its CPU and what its link carries. A round-trip loss
+over 0.5% is never "nothing looks wrong". Lost requests are put down to a
+receiver's CPU only when the receivers losing them are the hot ones, and
+`--streams` is suggested only where one stream a pair is what holds a
+host's workers down (exactly peers + 1 of them) and its box has cores to
+spare.
+
 `mx summarize --grid g` also writes `pps_grid.csv`, `delivered_grid.csv`,
 `loss_grid.csv` and `rtt_p99_grid.csv` — N×N grids in the matrix's own
 shape. A dark row is a sick sender, a dark column a sick receiver, a dark

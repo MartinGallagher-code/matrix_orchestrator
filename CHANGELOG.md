@@ -9,6 +9,36 @@ All notable changes to this project are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project uses [semantic versioning](https://semver.org/).
 
+## [1.13.2] - 2026-12-16
+
+The hints at the foot of `mx summarize` name the host they are about, with
+that host's own figures (shared_tools ticket MX-015, found while writing the
+mx book, MX-009).
+
+### Fixed
+
+- **A host that loses far more than the rest is named.** One host losing
+  11.8% of its round trips, beside hosts that lose only their flows to it,
+  got no hint. A host losing at least 1%, and three times what the median
+  host loses, now gets one: its loss, the median's, its CPU, and what its
+  link carries each way.
+- **A small loss everywhere is not "nothing looks wrong".** 0.91% of round
+  trips lost, under the 1% each loss hint looked for on its own leg, got
+  "nothing looks wrong". Above 0.5% it is now said, with where to look.
+- **Lost requests are blamed on a receiver's CPU only when that receiver
+  is hot.** The hint blamed "CPU" when any host was hot, even when the
+  requests were lost on their way to an idle host. It now names the host
+  most of them were going to, and says whether its own CPU is the cause.
+- **The streams hint is given only where streams help**: where one stream
+  a pair is what holds the host's workers down (exactly peers + 1 of
+  them). It fired for every host, including one with `--streams 8`
+  already, one held at eight workers by `--workers auto`'s cap (that host
+  is now told to raise `--workers`), and one whose cores were all busy
+  (now told that more workers or streams cannot help it).
+- **The reply-path hint gives one host's figure**: the replies of the host
+  that loses most of them, or of the busiest replier, rather than the
+  fleet's total, which no link carries.
+
 ## [1.13.1] - 2026-12-16
 
 `--dry-run` shows what `mx start`, `mx run` and `mx reload` would do, and

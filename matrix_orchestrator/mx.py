@@ -66,7 +66,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from queue import Empty, Queue
 
-VERSION = "1.13.1"
+VERSION = "1.13.2"
 
 # ---------------------------------------------------------------------------
 # Wire format
@@ -4300,6 +4300,19 @@ HOST_KEYS = ["target_pps", "pps", "mbps", "rep_pps", "rep_mbps",
 # the share past which it is at least the likeliest reason a run fell short.
 DISK_BUSY_HOT = 75.0
 DISK_BUSY_NOTICED = 20.0
+# The hints' thresholds for loss (MX-015). A round trip in 200 lost is more
+# than a clean fabric loses, and the same line as "every flow is delivering
+# >= 99.5%": below it the hints may say nothing looks wrong, above it not.
+LOSS_NOTICED_PCT = 0.5
+# One host stands out when it loses at least this much, and this many times
+# what the median host loses: a host on a bad link, beside fifteen that only
+# lose their flows to it, is many times the median; a fabric losing a little
+# everywhere has no such host.
+OUTLIER_LOSS_PCT = 1.0
+OUTLIER_FACTOR = 3.0
+# A host's CPU is spent as a whole, not one core of it, at this share of the
+# box: more workers or streams then only share out the same cores.
+CPU_BOUND_PCT = 85.0
 
 
 def _disk_summary(hostagg):
@@ -4416,6 +4429,34 @@ def _per_host(tx, srv, hostagg, nticks, layered):
         if h["rtt_avg_n"]:
             h["rtt_avg"] /= h["rtt_avg_n"]
     return stats
+
+
+def _host_paths(tx, srv, layered):
+    """host -> what its peers sent it ("to"), what of that arrived
+    ("arrived"), the replies it sent back ("replied") and what of those came
+    home ("home"): where in the fleet the loss is, by the host on the far
+    end of each request (MX-015). Only pairs both ends reported count, so a
+    missing row invents no loss. These are for ratios: in a layered run they
+    are totals over the window, as the WORST FLOWS ratios are, not rates.
+    """
+    paths = {}
+    for (host, peer), a in tx.items():
+        b = srv.get((peer, host))
+        if b is None:
+            continue
+        p = paths.setdefault(peer, {"to": 0.0, "arrived": 0.0,
+                                    "replied": 0.0, "home": 0.0})
+        if layered:
+            p["to"] += a.sums.get("pps", 0.0)
+            p["home"] += a.sums.get("rep_pps", 0.0)
+            p["arrived"] += b.sums.get("pps", 0.0)
+            p["replied"] += b.sums.get("rep_pps", 0.0)
+        else:
+            p["to"] += a.mean("pps")
+            p["home"] += a.mean("rep_pps")
+            p["arrived"] += b.mean("pps")
+            p["replied"] += b.mean("rep_pps")
+    return paths
 
 
 def _forward_delivery(stats, srv, nticks, layered):
@@ -4876,11 +4917,15 @@ def cmd_summarize(args):
     if args.grid:
         _write_grids(args.grid, m, tx, srv)
 
-    # How many peers each host is a client for -- the cap on how many
-    # workers it can ever put to work.
-    flowcount = dict((host, h["peers"]) for host, h in stats.items())
+    # How many peers each host is a client for at once -- with one stream a
+    # pair, the cap on how many workers it can ever put to work. In a
+    # layered run that is a layer's peers, not every peer the window saw.
+    flowcount = dict((host, m.layering.peers if layered else h["peers"])
+                     for host, h in stats.items())
     _summary_hints(rx_size, hostagg, flowcount, target, tx_pps, rep_pps,
-                   fwd_pps, rtt_p50, rtt_p99, coverage, disk)
+                   fwd_pps, rtt_p50, rtt_p99, coverage, disk,
+                   tx_size=tx_size, stats=stats,
+                   paths=_host_paths(tx, srv, layered))
     return 0
 
 
@@ -4911,10 +4956,42 @@ def _write_grids(gdir, m, tx, srv):
     log("  wrote %s/{%s}" % (gdir, ",".join(sorted(grids))))
 
 
+def _loss_of(part, whole):
+    return max(0.0, 100.0 - pct(part, whole)) if whole else 0.0
+
+
+def _standouts(losses, floor, scale):
+    """(hosts, median): the hosts in `losses` (host -> %) at `floor` or
+    more and at least `scale` times the median host's loss, worst first, at
+    most three. A fleet of fewer than three has no median to stand out of."""
+    if len(losses) < 3:
+        return [], 0.0
+    ranked = sorted(losses.values())
+    median = ranked[len(ranked) // 2] if len(ranked) % 2 else \
+        (ranked[len(ranked) // 2 - 1] + ranked[len(ranked) // 2]) / 2.0
+    out = [(h, l) for h, l in losses.items()
+           if l >= floor and l >= median * scale]
+    return sorted(out, key=lambda kv: (-kv[1], kv[0]))[:3], median
+
+
+def _cpu_words(agg):
+    """How busy a host's CPU is, in words a hint can quote."""
+    return ("busiest core %.0f%%, box %.0f%%"
+            % (agg.mean("cpu_max_pct"), agg.mean("cpu_pct")))
+
+
 def _summary_hints(rx_size, hostagg, flowcount, target, tx_pps, rep_pps,
-                   fwd_pps, rtt_p50, rtt_p99, coverage=None, disk=None):
-    """Turn what the numbers say into what to do next."""
+                   fwd_pps, rtt_p50, rtt_p99, coverage=None, disk=None,
+                   tx_size=None, stats=None, paths=None):
+    """Turn what the numbers say into what to do next.
+
+    `stats` (from `_per_host`) and `paths` (from `_host_paths`) let a hint
+    name the host it is about, with that host's own figures, rather than
+    reason from the fleet's totals (MX-015)."""
     hints = []
+    stats = stats or {}
+    paths = paths or {}
+    tx_size = tx_size or 0
     # A worker blocked on its disk is not reading its sockets: requests
     # queue in the receive buffer and overflow it, replies wait to be
     # drained, and the flows it feeds fall behind their target. Every one of
@@ -4962,6 +5039,11 @@ def _summary_hints(rx_size, hostagg, flowcount, target, tx_pps, rep_pps,
     busy_agents = [(h, a.mean("agent_cpu_pct")) for h, a in hostagg.items()
                    if a.mean("agent_cpu_pct") >= 75.0]
     short = target and tx_pps < target * 0.95
+    # A hot host explains a shortfall only if it is short itself: with its
+    # own figures to hand, a hint names those, not every hot box (MX-015).
+    hot_short = [h for h, _ in sorted(hot) if h not in stats
+                 or stats[h]["sent"] < stats[h]["target"] * 0.95]
+    hot_names = set(h for h, _ in hot) | set(h for h, _ in busy_agents)
     fwd_loss = max(0.0, 100.0 - pct(fwd_pps, tx_pps)) if tx_pps else 0.0
     ret_loss = max(0.0, pct(fwd_pps, tx_pps) - pct(rep_pps, tx_pps)) if tx_pps else 0.0
 
@@ -4977,10 +5059,20 @@ def _summary_hints(rx_size, hostagg, flowcount, target, tx_pps, rep_pps,
                      "is one python process and one GIL, so it stops near 100%% "
                      "of a single core (~%s of request+reply)."
                      % (lead, worst[0], worst[1], fmt_pps(WORKER_PPS)))
+        box = agg.mean("cpu_pct")
         # Workers cannot outnumber flows: inbound requests are spread by
         # hashing the 4-tuple, so a mesh with few peers has few tuples to
-        # spread however many cores the box has. --streams is the lever.
-        if workers <= peers + 1:
+        # spread however many cores the box has. --streams is the lever --
+        # but only where the flows are what holds the workers down, which
+        # with one stream a pair is exactly peers + 1 of them: fewer is
+        # --workers or auto's cap, more means --streams is in use already.
+        # And on a box whose cores are all busy, neither helps (MX-015).
+        if box >= CPU_BOUND_PCT:
+            hints.append("%s's CPU is spent as a whole (%s): more workers "
+                         "or streams would only share out the same cores. "
+                         "Lower --pps, or move some of its load onto other "
+                         "hosts." % (worst[0], _cpu_words(agg)))
+        elif workers == peers + 1:
             hints.append("%s is running %d worker(s) for %d peer(s), which is "
                          "the most it can use: workers are capped by the number "
                          "of flows, because each pair is one socket and one "
@@ -4990,15 +5082,16 @@ def _summary_hints(rx_size, hostagg, flowcount, target, tx_pps, rep_pps,
                          "offered rate does not change."
                          % (worst[0], workers, peers))
         else:
-            hints.append("raise `mx start --workers N` while %s has spare cores; "
-                         "past that, add hosts or lower --pps." % worst[0])
-    elif short and hot:
-        hints.append("sending %.0f%% of target and %d host(s) have a core at "
-                     ">=85%% (%s): something on those boxes is CPU bound, and "
-                     "it is not the network. Lower --pps or spread the load "
-                     "over more hosts."
-                     % (pct(tx_pps, target), len(hot),
-                        ", ".join(h for h, _ in hot[:3])))
+            hints.append("%s runs %d worker(s), and has cores to spare (%s): "
+                         "raise `mx start --workers N`; past that, add hosts "
+                         "or lower --pps." % (worst[0], workers, _cpu_words(agg)))
+    elif short and hot_short:
+        hints.append("sending %.0f%% of target and %d host(s) short of their "
+                     "own have a core at >=85%% (%s): something on those boxes "
+                     "is CPU bound, and it is not the network. Lower --pps or "
+                     "spread the load over more hosts."
+                     % (pct(tx_pps, target), len(hot_short),
+                        ", ".join(hot_short[:3])))
     elif short and not disk_bound and disk_busy \
             and disk_busy[0][1] >= DISK_BUSY_NOTICED:
         # Below the disk-bound line, but enough to explain a shortfall: a
@@ -5017,6 +5110,46 @@ def _summary_hints(rx_size, hostagg, flowcount, target, tx_pps, rep_pps,
                      "or the run was too short for the first interval's "
                      "startup cost to average out -- try a longer `--for`."
                      % pct(tx_pps, target))
+    # Where the loss is, host by host (MX-015). A host losing many times
+    # what the median host does is named first: the fleet's totals average
+    # one bad link into a small number that no other rule looks at.
+    loss = _loss_of(rep_pps, tx_pps)
+    own = dict((h, _loss_of(st["back"], st["sent"]))
+               for h, st in stats.items() if st["sent"] > 0)
+    outliers, median = _standouts(own, OUTLIER_LOSS_PCT, OUTLIER_FACTOR)
+    for host, lost in outliers:
+        st = stats[host]
+        agg = hostagg.get(host)
+        if agg and (host in hot_names):
+            why = ("Its CPU is busy (%s): look there first, and compare its "
+                   "interrupts and receive queues with a clean host's -- one "
+                   "core taking every interrupt drops packets with the box "
+                   "half idle." % _cpu_words(agg))
+        else:
+            why = ("Its CPU is not the cause (%s): look at its link -- card, "
+                   "optic, cable, switch port -- which carries %s out and %s "
+                   "in."
+                   % (_cpu_words(agg) if agg else "no host row",
+                      fmt_gbps(wire_bps(st["sent"], tx_size)
+                               + wire_bps(st["served_rep"], rx_size)),
+                      fmt_gbps(wire_bps(st["served"], tx_size)
+                               + wire_bps(st["back"], rx_size))))
+        hints.append("%s loses %.2f%% of its round trips, where the median "
+                     "host loses %.2f%%: the trouble is at %s, or on its "
+                     "paths. %s `mx summarize --grid g` shows which: in "
+                     "loss_grid.csv a dark row is its own requests failing, "
+                     "a dark column its peers' requests to it."
+                     % (host, lost, median, host, why))
+    to_lossy = sorted(((h, _loss_of(p["arrived"], p["to"]))
+                       for h, p in paths.items() if p["to"] > 0),
+                      key=lambda kv: (-kv[1], kv[0]))
+    to_lossy = [(h, l) for h, l in to_lossy
+                if l >= max(1.0, 2 * fwd_loss)][:3]
+    replies_lossy = sorted(((h, _loss_of(p["home"], p["replied"]))
+                            for h, p in paths.items() if p["replied"] > 0),
+                           key=lambda kv: (-kv[1], kv[0]))
+    replies_lossy = [(h, l) for h, l in replies_lossy
+                     if l >= max(1.0, 2 * ret_loss)][:3]
     # The disk is a suspect for loss well before it is the bottleneck: one
     # slow I/O stalls the worker for its whole duration, and the socket
     # buffers behind it only hold so many packets.
@@ -5030,16 +5163,42 @@ def _summary_hints(rx_size, hostagg, flowcount, target, tx_pps, rep_pps,
                      "fills. Rule the disk out before the fabric -- the same "
                      "matrix without --disk tells you which."
                      % (fwd_loss, disk_suspect[1], disk_suspect[0]))
+    elif fwd_loss > 1.0 and to_lossy:
+        # Most of the loss is on its way to a few hosts: their own CPU says
+        # whether it is their software or their path, not the hottest box
+        # in the fleet, which may be busy for its own reasons (MX-015).
+        host, lost = to_lossy[0]
+        others = "" if len(to_lossy) == 1 else " (and %s)" % ", ".join(
+            "%s, %.1f%%" % kv for kv in to_lossy[1:])
+        if host in hot_names:
+            hints.append("%.1f%% of requests never arrive, most of them on "
+                         "their way to %s (%.1f%% of what is sent to it)%s, "
+                         "whose CPU is pegged (%s): it is dropping them in "
+                         "software before the fabric gets the blame. Try `mx "
+                         "start --workers 4` (or more) and `--rcvbuf "
+                         "16777216`." % (fwd_loss, host, lost, others,
+                                         _cpu_words(hostagg[host])))
+        else:
+            hints.append("%.1f%% of requests never arrive, most of them on "
+                         "their way to %s (%.1f%% of what is sent to it)%s, "
+                         "and its CPU is not the cause (%s): they are lost on "
+                         "the path into it -- its card, optic, cable or switch "
+                         "port, or a card already full."
+                         % (fwd_loss, host, lost, others,
+                            _cpu_words(hostagg[host]) if host in hostagg
+                            else "no host row"))
     elif fwd_loss > 1.0 and not (hot or busy_agents):
         hints.append("%.1f%% of requests never arrive and nothing is CPU bound: "
                      "that is the fabric dropping. Re-run with a lower --pps to "
                      "find the knee, or `mx summarize --grid g` and look for a "
                      "dark row (sick sender) or column (sick receiver)." % fwd_loss)
     elif fwd_loss > 1.0:
-        hints.append("%.1f%% of requests never arrive while CPU is pegged: the "
-                     "receiver is dropping them in software before the fabric "
-                     "gets the blame. Try `mx start --workers 4` (or more) and "
-                     "`--rcvbuf 16777216`." % fwd_loss)
+        hints.append("%.1f%% of requests never arrive, spread over the "
+                     "receivers, while CPU is pegged on %s: the receivers are "
+                     "dropping them in software before the fabric gets the "
+                     "blame. Try `mx start --workers 4` (or more) and "
+                     "`--rcvbuf 16777216`."
+                     % (fwd_loss, ", ".join(sorted(hot_names)[:3])))
     if ret_loss > 1.0 and disk_suspect:
         hints.append("%.1f%% of the loss is on the reply path only, while "
                      "workers spend up to %.0f%% of their time on disk I/O "
@@ -5050,13 +5209,45 @@ def _summary_hints(rx_size, hostagg, flowcount, target, tx_pps, rep_pps,
                      "the return path; a deeper --disk-depth, or more "
                      "--workers, spreads the stalls."
                      % (ret_loss, disk_suspect[1], disk_suspect[0]))
+    elif ret_loss > 1.0 and not disk_bound and stats:
+        # The figure that means something is one host's: the fleet's total
+        # reply rate is no link's (MX-015). The host whose replies are lost
+        # most, if one stands out; otherwise the one sending the most.
+        if replies_lossy:
+            host, lost = replies_lossy[0]
+            lead = ("most of it in %s's replies (%.1f%% of them lost)"
+                    % (host, lost))
+        else:
+            host = max(sorted(stats), key=lambda h: stats[h]["served_rep"])
+            lead = "spread over the hosts; the busiest replier is %s" % host
+        h = stats[host]
+        hints.append("%.1f%% of the loss is on the reply path only, %s. With "
+                     "rx_size=%d it sends %s of replies on the wire against "
+                     "%s of its own requests: if that is near its card's "
+                     "speed, the reply leg is the limit (`mx check "
+                     "--nic-gbps` says what the plan needs of each card)."
+                     % (ret_loss, lead, rx_size,
+                        fmt_gbps(wire_bps(h["served_rep"], rx_size)),
+                        fmt_gbps(wire_bps(h["sent"], tx_size))))
     elif ret_loss > 1.0 and not disk_bound:
         hints.append("%.1f%% of the loss is on the reply path only. With "
-                     "rx_size=%d that direction carries %s -- if that is more "
-                     "than the forward direction, the return leg is the "
-                     "bottleneck; shrink --rx-size."
+                     "rx_size=%d that direction carries %s across the fleet "
+                     "-- if that is more than the forward direction, the "
+                     "return leg is the bottleneck."
                      % (ret_loss, rx_size,
                         fmt_gbps(wire_bps(rep_pps, rx_size))))
+    if loss > LOSS_NOTICED_PCT and fwd_loss <= 1.0 and ret_loss <= 1.0 \
+            and not outliers:
+        # Under every other loss rule's 1%, and still more than a clean
+        # fabric loses: said, not passed over as nothing wrong (MX-015).
+        hints.append("%.2f%% of round trips fail (%.2f%% forward, %.2f%% on "
+                     "the way back): under the 1%% the other hints look for, "
+                     "but more than the %.1f%% a clean fabric stays under. "
+                     "`mx summarize --grid g`, then loss_grid.csv: hot cells "
+                     "scattered over the grid point at paths between "
+                     "switches; a dark row or column, at one host."
+                     % (loss, fwd_loss, max(0.0, loss - fwd_loss),
+                        LOSS_NOTICED_PCT))
     disk_p99 = max([(disk or {}).get(side, {}).get("p99_us") or 0
                     for side in ("rd", "wr")] or [0])
     if rtt_p50 and rtt_p99 > rtt_p50 * 5 and rtt_p99 > 1000 and disk_p99:
