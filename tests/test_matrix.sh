@@ -332,6 +332,23 @@ test_start_refuses_a_dwell_off_the_report_tick() {
     assert_contains "$RUN_OUT" "Try --interval 7" "a working interval is suggested" || return 1
 }
 
+test_counts_of_one_read_in_the_singular() {
+    # MX-025: --peers 1 wrote "exactly 1 others" into the matrix and
+    # "1 peers per host" on the screen.
+    printf 'a\nb\nc\n' > servers.txt
+    run_mx gen --servers servers.txt --peers 1
+    assert_status 0 "$RUN_RC" || return 1
+    assert_contains "$RUN_OUT" "k-regular shuffle, 1 peer per host" || return 1
+    assert_contains "$(cat matrix.csv)" "receives from exactly 1 other" || return 1
+    assert_not_contains "$(cat matrix.csv)" "1 others" || return 1
+    printf 'a\nb\nc\nd\n' > servers.txt
+    run_mx gen --servers servers.txt --peers 1 --dwell 10
+    assert_status 0 "$RUN_RC" || return 1
+    run_mx check --matrix matrix.csv
+    assert_contains "$RUN_OUT" "layered: 3 layers of 1 peer," || return 1
+    assert_not_contains "$RUN_OUT" "1 peers" || return 1
+}
+
 run_test test_gen_writes_grid_with_config_header
 run_test test_gen_max_writes_unpaced_cells
 run_test test_gen_gbps_sizes_the_rate
@@ -401,4 +418,5 @@ run_test test_dwell_layers_partition_every_ordered_pair
 run_test test_dwell_flag_is_validated
 run_test test_edited_layers_header_is_refused
 run_test test_start_refuses_a_dwell_off_the_report_tick
+run_test test_counts_of_one_read_in_the_singular
 report_tests

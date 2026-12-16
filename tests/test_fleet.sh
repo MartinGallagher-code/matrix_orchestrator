@@ -1123,6 +1123,13 @@ test_reload_restarts_only_the_host_whose_row_changed() {
     b1=$(cat "$(host_dir 127.0.0.2)/agent.pid")
     assert_contains "$RUN_OUT" "matrix changed for 1 host" || return 1
     assert_contains "$RUN_OUT" "unchanged, left running: 1 of 2" || return 1
+    # Each count said once, and a count of one in the singular (MX-025).
+    printf '%s\n' "$RUN_OUT" > reload.out
+    assert_contains "$RUN_OUT" "[mx] checking the agents on 2 hosts" || return 1
+    if grep -E "host\(s\) on [0-9]+ host|on 1 hosts" reload.out >&2; then
+        echo "a host count said twice, or 'on 1 hosts'" >&2; return 1
+    fi
+    assert_contains "$RUN_OUT" " on 1 host" "the restart, on one host" || return 1
     [ "$a0" != "$a1" ] || { echo "alpha should have restarted" >&2; return 1; }
     [ "$b0" = "$b1" ] || { echo "beta must not be touched" >&2; return 1; }
     run_mx stop
