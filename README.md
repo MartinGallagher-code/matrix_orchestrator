@@ -326,7 +326,8 @@ retargets the matrix the same way without being told, and refuses, changing
 nothing, a `--bind` (or `IPERF_BIND`) other than the one the agents were
 started with, since an agent restarted with its own `--bind` and a matrix
 retargeted another way cannot start. Pass `--dry-run` to see the ssh and
-scp it would run. A host that is in the matrix but not running is started; one running
+scp it would send a host it restarts; which hosts those are it learns only
+by asking them, so a dry run says so and changes nothing. A host that is in the matrix but not running is started; one running
 without a stamp (started by an older `mx`, or by hand) is reported and
 left alone, since its flags cannot be known. **Removing** a host from the
 matrix is the one edit reload cannot finish for you: it restarts everyone
@@ -794,7 +795,9 @@ and `--dry-run`; each has an `MX_*` environment variable
 `MX_SERVERS`, `MX_REPORTS`). `--allow-shared-remote-dir`
 (`MX_ALLOW_SHARED_REMOTE_DIR=1`) lets `--remote-dir` be group-writable;
 see *Leaving no trace*. `--dry-run` prints the ssh and scp commands
-instead of running them. `mx help` prints every switch of every command
+instead of running them, host by host, and changes nothing: `mx start`,
+`mx run` and `mx reload` end by saying so, and `mx run` does not wait out
+the run. `mx help` prints every switch of every command
 on one page.
 
 ### How `--bind` really works (the two-NIC case)

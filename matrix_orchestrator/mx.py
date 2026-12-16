@@ -66,7 +66,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from queue import Empty, Queue
 
-VERSION = "1.13.0"
+VERSION = "1.13.1"
 
 # ---------------------------------------------------------------------------
 # Wire format
@@ -2943,7 +2943,9 @@ def _deploy(fleet, host, local_paths, refuse_running=False):
                        + "cd %s && mkdir -m 700 -- %s\n" % (d, stage))
     if rc != 0:
         return rc, out if out.startswith("REFUSED") else "mkdir failed: %s" % out
+    shown = [out]                 # what a --dry-run would have sent (MX-014)
     rc, out = fleet.push(host, local_paths, stage + "/")
+    shown.append(out)
     if rc != 0:
         fleet.sh(host, _dir_guard(fleet) + "cd %s && rm -rf -- %s\n"
                  % (d, stage))
@@ -2966,7 +2968,7 @@ def _deploy(fleet, host, local_paths, refuse_running=False):
                  % (d, stage))
         return rc, (out if out.startswith(("REFUSED", "another mx start"))
                     else "copy failed: %s" % out)
-    return 0, ""
+    return 0, "\n".join(shown + [out]) if fleet.dry_run else ""
 
 
 def _kill_block(rdir):
@@ -3713,10 +3715,14 @@ def cmd_start(args, started=None):
             if rc == DEPLOY_RUNNING:
                 refused[host] = out
                 return 0, ""
-            return (rc, out) if rc != 0 else (0, "deployed")
+            if rc == 0 and not fleet.dry_run:
+                out = "deployed"
+            return rc, out
 
+        # A dry run shows every host's commands, which is all it is for.
         try:
-            if fleet.each(deploy, "deploying agent + matrix", quiet=True):
+            if fleet.each(deploy, "deploying agent + matrix",
+                          quiet=not fleet.dry_run):
                 return 1
         finally:
             if tmpdir:
@@ -3764,10 +3770,14 @@ fi
             started.append(host)
         return rc, out
 
-    failed = fleet.each(start, "starting agents", quiet=True)
+    failed = fleet.each(start, "starting agents", quiet=not fleet.dry_run)
     if failed:
         log("[mx] some hosts did not start; `mx logs` will tell you why")
         return 1
+    if fleet.dry_run:
+        log("[mx] dry run: the commands above are what start would send; "
+            "nothing was copied or started")
+        return 0
     log("[mx] running: %d hosts, %d flows, %d -> %d bytes, %s%s"
         % (len(m.hosts), len(m.rates), m.tx_size, m.rx_size,
            "unpaced" if any(v == float("inf") for v in m.rates.values())
@@ -3904,51 +3914,62 @@ def cmd_reload(args):
         seen[host] = _parse_stamp(out)
         return (rc, "" if rc == 0 else out)
 
-    if fleet.each(probe, "checking %d host(s)" % len(m.hosts), quiet=True):
+    if fleet.each(probe, "checking %d host(s)" % len(m.hosts),
+                  quiet=not fleet.dry_run):
         log("[mx] could not reach every host -- nothing was changed")
         return 1
     if not _reload_bind(args, seen):
         return 1
     matrix_src, staged, tmpdir = _stage_matrix(fleet, args, m)
     try:
-        restart, relaunch, keep, unstamped = [], [], [], []
-        for host in m.hosts:
-            info = seen.get(host, {})
-            running = info.get("state") == "running"
-            fp = info.get("fp")
-            if not fp:
-                # Started by an older mx, or by hand: we do not know what it
-                # loaded or how it was launched, so we will not guess.
-                unstamped.append((host, running))
-            elif not running:
-                relaunch.append(host)
-            elif fp != host_fingerprint(staged, host):
-                restart.append(host)
-            else:
-                keep.append(host)
+        if fleet.dry_run:
+            # Which hosts it restarts is in their stamps, and a dry run
+            # asks nothing: show what a restart sends instead (MX-014).
+            todo, keep = list(m.hosts), []
+            log("[mx] dry run: reload restarts only the hosts whose stamp "
+                "differs from %s, which it learns by asking (above); here is "
+                "what it sends to a host it restarts, which comes back with "
+                "the flags on its stamp" % args.matrix)
+        else:
+            restart, relaunch, keep, unstamped = [], [], [], []
+            for host in m.hosts:
+                info = seen.get(host, {})
+                running = info.get("state") == "running"
+                fp = info.get("fp")
+                if not fp:
+                    # Started by an older mx, or by hand: we do not know what it
+                    # loaded or how it was launched, so we will not guess.
+                    unstamped.append((host, running))
+                elif not running:
+                    relaunch.append(host)
+                elif fp != host_fingerprint(staged, host):
+                    restart.append(host)
+                else:
+                    keep.append(host)
 
-        for host, running in unstamped:
-            log("[mx] %s: %s, and carries no stamp -- `mx stop && mx start` "
-                "brings it under reload" % (host, "running" if running
-                                            else "not running"))
-        if keep:
-            log("[mx] unchanged, left running: %d of %d host(s)"
-                % (len(keep), len(m.hosts)))
-        todo = restart + relaunch
-        if not todo:
-            log("[mx] every host already matches %s -- nothing to restart"
-                % args.matrix)
-            return 0
-        if restart:
-            log("[mx] matrix changed for %d host(s): %s"
-                % (len(restart), ", ".join(restart)))
-        if relaunch:
-            log("[mx] not running, will start: %d host(s): %s"
-                % (len(relaunch), ", ".join(relaunch)))
+            for host, running in unstamped:
+                log("[mx] %s: %s, and carries no stamp -- `mx stop && mx start` "
+                    "brings it under reload" % (host, "running" if running
+                                                else "not running"))
+            if keep:
+                log("[mx] unchanged, left running: %d of %d host(s)"
+                    % (len(keep), len(m.hosts)))
+            todo = restart + relaunch
+            if not todo:
+                log("[mx] every host already matches %s -- nothing to restart"
+                    % args.matrix)
+                return 0
+            if restart:
+                log("[mx] matrix changed for %d host(s): %s"
+                    % (len(restart), ", ".join(restart)))
+            if relaunch:
+                log("[mx] not running, will start: %d host(s): %s"
+                    % (len(relaunch), ", ".join(relaunch)))
 
         # The dwell guard start applies, against the interval each agent was
-        # actually started with rather than one this command never took.
-        for host in todo:
+        # actually started with rather than one this command never took. A
+        # dry run has no stamps to read that interval from.
+        for host in todo if not fleet.dry_run else []:
             _check_dwell_interval(
                 staged, _interval_of(shlex.split(seen[host].get("flags", ""))))
 
@@ -3960,6 +3981,7 @@ def cmd_reload(args):
             rc, out = _deploy(fleet, host, [agent_src, matrix_src])
             if rc != 0:
                 return rc, out
+            shown = out
             if staged.disk != "off":
                 # While the old agent still runs: an edit that turns --disk
                 # on should not leave this host writing its file after the
@@ -3968,6 +3990,7 @@ def cmd_reload(args):
                                    timeout=DISK_PREP_TIMEOUT)
                 if rc != 0:
                     return rc, "disk preparation failed: %s" % out
+                shown = "%s\n%s" % (shown, out)
             cmd = _launch_cmd(fleet, host, flags)
             # The report is deliberately *not* wiped the way `start` wipes it:
             # a reload is one run continuing under an edited matrix, and the
@@ -3989,9 +4012,11 @@ else
 fi
 """.format(pid=PID_NAME, log=LOG_NAME, cmd=cmd,
            stamp=_stamp_write(host_fingerprint(staged, host), flags))
-            return fleet.sh(host, script)
+            rc, out = fleet.sh(host, script)
+            return rc, ("%s\n%s" % (shown, out) if fleet.dry_run else out)
 
-        failed = fleet.each(apply, "restarting %d host(s)" % len(todo),
+        failed = fleet.each(apply, "what a restart sends" if fleet.dry_run
+                            else "restarting %d host(s)" % len(todo),
                             hosts=todo)
     finally:
         if tmpdir:
@@ -3999,6 +4024,9 @@ fi
     if failed:
         log("[mx] some hosts did not come back; `mx logs` will tell you why")
         return 1
+    if fleet.dry_run:
+        log("[mx] dry run: nothing was changed")
+        return 0
     log("[mx] reloaded: %d restarted, %d left running"
         % (len(todo), len(keep)))
     log("[mx] next: mx status      # one line per host")
@@ -5695,6 +5723,10 @@ def cmd_run(args):
                     "then mx stop")
         return rc
     wait = args.duration if args.duration > 0 else args.for_seconds
+    if getattr(args, "dry_run", False):
+        log("[mx] dry run: run would now wait %gs, then summarize%s"
+            % (wait, "" if args.keep else " and stop the agents"))
+        return 0
     log("")
     log("[mx] running for %gs -- ctrl-c stops the agents and summarizes early"
         % wait)
