@@ -9,6 +9,27 @@ All notable changes to this project are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project uses [semantic versioning](https://semver.org/).
 
+## [1.13.1] - 2026-12-16
+
+`--dry-run` shows what `mx start`, `mx run` and `mx reload` would do, and
+says that it did nothing (shared_tools ticket MX-014, found while writing
+the mx book, MX-009).
+
+### Fixed
+
+- **`mx start --dry-run` prints the commands it would send**, host by
+  host: the copy of the agent and matrix, the data-file step with `--disk`,
+  and the launch. It used to print none of them and then report the fleet
+  running; it now ends "dry run: ... nothing was copied or started".
+- **`mx run --dry-run` does not wait out the run.** It slept for the whole
+  `--for` or `--duration`, then tried to summarise reports a dry run never
+  made, and exited 2. It now shows the start's commands, says how long the
+  run would last, and exits 0.
+- **`mx reload --dry-run` no longer reads as though it restarted the
+  fleet.** Which hosts a reload restarts is in their stamps, and a dry run
+  asks the hosts nothing, so it now says so, shows what a restart sends to
+  each host, and ends "dry run: nothing was changed".
+
 ## [1.13.0] - 2026-12-16
 
 `mx doctor` fails on the problems it finds, and checks what the run will

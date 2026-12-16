@@ -889,6 +889,70 @@ test_dry_run_touches_nothing() {
     assert_no_file "$(host_dir 127.0.0.1)/mx.py" "--dry-run must not deploy" || return 1
 }
 
+test_a_dry_run_start_shows_every_hosts_commands() {
+    # MX-014: start --dry-run printed none of the commands it skipped, and
+    # then said the fleet was running.
+    setup_fleet "$(pick_port)" --pps 500 || return 1
+    run_mx start --dry-run --interval 2
+    assert_status 0 "$RUN_RC" || return 1
+    local host
+    for host in alpha beta; do
+        grep -qE "^  $host +DRY-RUN " <<< "$RUN_OUT" || {
+            echo "no commands shown for $host" >&2; return 1; }
+    done
+    assert_contains "$RUN_OUT" "agent --matrix" "the launch is shown" || return 1
+    assert_contains "$RUN_OUT" "nothing was copied or started" || return 1
+    assert_not_contains "$RUN_OUT" "[mx] running:" "it claims no run" || return 1
+    assert_no_file "$(host_dir 127.0.0.1)/mx.py" "nothing is copied" || return 1
+    assert_no_file "$(host_dir 127.0.0.2)/agent.pid" "nothing is started" || return 1
+}
+
+test_a_dry_run_run_does_not_wait_out_the_run() {
+    # MX-014: run --dry-run slept for the whole --for, then failed to
+    # summarise reports that a dry run never made, and exited 2.
+    setup_fleet "$(pick_port)" --pps 500 || return 1
+    local t0=$SECONDS
+    run_mx run --dry-run --for 120 --interval 2
+    assert_status 0 "$RUN_RC" || return 1
+    [ $((SECONDS - t0)) -lt 60 ] || {
+        echo "a dry run took $((SECONDS - t0))s: it waited out the run" >&2
+        return 1; }
+    assert_contains "$RUN_OUT" "dry run: run would now wait 120s" || return 1
+    assert_not_contains "$RUN_OUT" "REQUESTS" "nothing to summarise" || return 1
+    assert_no_file "$(host_dir 127.0.0.1)/mx.py" "nothing is copied" || return 1
+}
+
+test_a_dry_run_reload_changes_nothing_and_says_so() {
+    # MX-014: reload --dry-run read as though it had checked the hosts and
+    # restarted every one of them.
+    setup_fleet "$(pick_port)" --pps 500 || return 1
+    run_mx start --interval 2 --duration 60
+    assert_status 0 "$RUN_RC" "start" || return 1
+    local a0 b0 m0
+    a0=$(cat "$(host_dir 127.0.0.1)/agent.pid")
+    b0=$(cat "$(host_dir 127.0.0.2)/agent.pid")
+    m0=$(cat "$(host_dir 127.0.0.1)/matrix.csv")
+    awk -F, 'BEGIN{OFS=","} /^alpha=/{$3=900} {print}' matrix.csv > m.new \
+        && mv m.new matrix.csv
+    run_mx reload --dry-run
+    assert_status 0 "$RUN_RC" "reload --dry-run" || return 1
+    local host
+    for host in alpha beta; do
+        grep -qE "^  $host +DRY-RUN " <<< "$RUN_OUT" || {
+            echo "no commands shown for $host" >&2; return 1; }
+    done
+    assert_contains "$RUN_OUT" "dry run: nothing was changed" || return 1
+    assert_not_contains "$RUN_OUT" "reloaded:" "it claims no reload" || return 1
+    assert_not_contains "$RUN_OUT" "restarting" "it claims no restart" || return 1
+    [ "$a0" = "$(cat "$(host_dir 127.0.0.1)/agent.pid")" ] || {
+        echo "alpha must not be restarted" >&2; return 1; }
+    [ "$b0" = "$(cat "$(host_dir 127.0.0.2)/agent.pid")" ] || {
+        echo "beta must not be restarted" >&2; return 1; }
+    [ "$m0" = "$(cat "$(host_dir 127.0.0.1)/matrix.csv")" ] || {
+        echo "alpha's matrix must not be replaced" >&2; return 1; }
+    run_mx stop
+}
+
 test_a_matrix_by_another_name_is_still_deployed_as_matrix_csv() {
     setup_fleet "$(pick_port)" --pps 500 || return 1
     mv matrix.csv custom.csv
@@ -1646,6 +1710,9 @@ run_test test_doctor_fails_on_a_python_older_than_3_6
 run_test test_doctor_counts_streams_in_the_open_file_need
 run_test test_doctor_checks_the_disk_size_given
 run_test test_dry_run_touches_nothing
+run_test test_a_dry_run_start_shows_every_hosts_commands
+run_test test_a_dry_run_run_does_not_wait_out_the_run
+run_test test_a_dry_run_reload_changes_nothing_and_says_so
 run_test test_a_matrix_by_another_name_is_still_deployed_as_matrix_csv
 run_test test_a_killed_agent_leaves_no_worker_sending
 run_test test_start_with_a_lost_pid_file_does_not_start_a_second_agent
