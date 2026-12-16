@@ -809,7 +809,9 @@ and `--dry-run`; each has an `MX_*` environment variable
 (`MX_USER`, `MX_JOBS`, `MX_REMOTE_DIR`, `MX_PYTHON`, `MX_MATRIX`,
 `MX_SERVERS`, `MX_REPORTS`). `--allow-shared-remote-dir`
 (`MX_ALLOW_SHARED_REMOTE_DIR=1`) lets `--remote-dir` be group-writable;
-see *Leaving no trace*. `--dry-run` prints the ssh and scp commands
+see *Leaving no trace*. `MX_SSH` and `MX_SCP` name the ssh and scp
+commands mx runs, for a wrapper around them; `mx help` lists every
+variable. `--dry-run` prints the ssh and scp commands
 instead of running them, host by host, and changes nothing: `mx start`,
 `mx run` and `mx reload` end by saying so, and `mx run` does not wait out
 the run. `mx help` prints every switch of every command

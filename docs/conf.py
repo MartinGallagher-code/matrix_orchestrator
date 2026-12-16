@@ -77,6 +77,11 @@ def _generate_cli_reference():
         "`MX_ALLOW_SHARED_REMOTE_DIR` (`1` sets `--allow-shared-remote-dir`),",
         "and `IPERF_BIND` (the same variable iperf-orchestrator uses).",
         "",
+        "Three have no flag in the help: `MX_SSH` and `MX_SCP` name the ssh",
+        "and scp commands mx runs (by default `ssh` and `scp`), for a wrapper",
+        "around them, and `MX_TEST_DISK_DELAY` adds a fixed delay in seconds",
+        "to every disk I/O, for mx's own test suite.",
+        "",
     ]
     path = os.path.join(DOCS_DIR, "cli.md")
     with open(path, "w") as f:
