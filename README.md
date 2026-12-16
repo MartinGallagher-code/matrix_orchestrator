@@ -81,7 +81,12 @@ cd matrix_orchestrator
 **Requirements.** Python 3.6+ and `ssh`/`scp` on the machine you drive
 from; Python 3.6+ on every server. Nothing else — no agents to install,
 no packages, no root. Key-based SSH must already work
-(`ssh-copy-id host`). Check the whole fleet at once with `mx doctor`.
+(`ssh-copy-id host`). Check the whole fleet at once with `mx doctor`: it
+exits 1, and names the fix, when any host cannot be reached, has no
+Python 3.6 or later, has too low a hard open-file limit for the run, or
+(with a `--disk` matrix) too little free space for the data file. Give it
+the `--streams` and `--disk-size` you will start with, since both raise
+what a host needs.
 
 ---
 
@@ -611,7 +616,8 @@ startup. The agent now raises its own *soft* limit to what the run needs
 process, so nothing on the box changes. Only a too-low *hard* limit
 still needs an administrator: the agent refuses to start with the fix
 named (`limits.conf` / systemd `LimitNOFILE`), and `mx doctor` flags
-such hosts (`FDS-TOO-LOW`, from `ulimit -Hn`) before you deploy.
+such hosts (`FDS-TOO-LOW`, from `ulimit -Hn`, counting `--streams`) before
+you deploy.
 
 ---
 
