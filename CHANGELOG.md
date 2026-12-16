@@ -9,6 +9,26 @@ All notable changes to this project are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project uses [semantic versioning](https://semver.org/).
 
+## [1.13.8] - 2026-12-16
+
+`--port` and `--streams` are checked where they are given, and a rate
+below 1 pps prints as a rate (shared_tools ticket MX-021, found while
+writing the mx book, MX-009).
+
+### Fixed
+
+- **A port outside 1 to 65535 is refused** by `mx gen --port`, in a host's
+  own `name=addr:port`, and in a matrix's `port=` header, with a message
+  saying so. Any integer was taken, 0 and 70000 included, and every agent
+  failed later.
+- **`mx start --streams 0` is refused**, before anything is copied, as the
+  agent would refuse it. 0 is falsy, so it never reached the agents, and
+  the run went ahead with one stream a pair. `mx doctor --streams 0` is
+  refused the same way.
+- **A rate below 1 pps prints as a rate**: `--pps 0.5`, a slow flow, was
+  shown as `0 pps` everywhere, and so was a `--nic-mpps` cap below 1 pps
+  in `mx check`. It now prints as `0.5 pps`.
+
 ## [1.13.7] - 2026-12-16
 
 A bad `MX_JOBS` and a reader that goes away get mx's own handling, not a

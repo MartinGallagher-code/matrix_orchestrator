@@ -148,6 +148,40 @@ test_check_prints_no_double_blank_lines() {
     done
 }
 
+test_a_port_outside_1_to_65535_is_refused() {
+    # MX-021: mx gen took --port 0 and 70000, and every agent failed later.
+    write_servers 5300 a b > /dev/null
+    local port
+    for port in 0 70000; do
+        run_mx gen --servers servers.txt --pps 100 --port "$port"
+        assert_status 2 "$RUN_RC" "--port $port" || return 1
+        assert_contains "$RUN_OUT" "wants a port from 1 to 65535 (got $port)" || return 1
+    done
+    run_mx gen --servers servers.txt --pps 100 --port 65535
+    assert_status 0 "$RUN_RC" "the top of the range is a port" || return 1
+    # A host's own :port, and a hand-edited header, the same.
+    printf 'a=127.0.0.1:0\nb=127.0.0.2\n' > bad.txt
+    run_mx gen --servers bad.txt --pps 100
+    assert_status 2 "$RUN_RC" || return 1
+    assert_contains "$RUN_OUT" "want 1 to 65535" || return 1
+    run_mx gen --servers servers.txt --pps 100
+    sed 's/port=5300/port=99999/' matrix.csv > m.new && mv m.new matrix.csv
+    run_mx check
+    assert_status 2 "$RUN_RC" || return 1
+    assert_contains "$RUN_OUT" "bad port=99999 in the config header" || return 1
+}
+
+test_a_rate_below_one_pps_is_printed_as_one() {
+    # MX-021: --pps 0.5 is a slow flow, and printed as "0 pps".
+    write_servers 5300 a b > /dev/null
+    run_mx gen --servers servers.txt --pps 0.5
+    assert_status 0 "$RUN_RC" || return 1
+    assert_contains "$RUN_OUT" "per pair : 0.5 pps" || return 1
+    assert_not_contains "$RUN_OUT" " 0 pps" || return 1
+    run_mx check --nic-mpps 0.0000005
+    assert_contains "$RUN_OUT" "> 0.5 pps NIC packet rate" "a cap below 1 pps too" || return 1
+}
+
 test_check_counts_both_directions() {
     # Every request out is a reply back, so a host's ingress load is not
     # just what the matrix column says.
@@ -307,6 +341,8 @@ run_test test_gen_rejects_duplicate_servers
 run_test test_hand_edited_matrix_round_trips
 run_test test_check_flags_over_capacity
 run_test test_check_counts_both_directions
+run_test test_a_port_outside_1_to_65535_is_refused
+run_test test_a_rate_below_one_pps_is_printed_as_one
 run_test test_check_counts_a_host_over_both_caps_once
 run_test test_check_says_what_auto_workers_will_run
 run_test test_check_gives_an_unpaced_matrix_one_account

@@ -882,6 +882,18 @@ test_doctor_checks_the_disk_size_given() {
     assert_contains "$RUN_OUT" "DISK-SPACE-LOW(need>100T)" || return 1
 }
 
+test_start_refuses_streams_0_as_the_agent_would() {
+    # MX-021: 0 is falsy, so --streams 0 never reached the agents, and the
+    # run went ahead with one stream a pair.
+    setup_fleet "$(pick_port)" --pps 500 || return 1
+    run_mx start --streams 0 --interval 2
+    assert_status 2 "$RUN_RC" || return 1
+    assert_contains "$RUN_OUT" "--streams must be at least 1" || return 1
+    assert_no_file "$(host_dir 127.0.0.1)/mx.py" "refused before anything is copied" || return 1
+    run_mx doctor --streams 0
+    assert_status 2 "$RUN_RC" "doctor the same" || return 1
+}
+
 test_dry_run_touches_nothing() {
     setup_fleet "$(pick_port)" --pps 500 || return 1
     run_mx start --dry-run
@@ -1710,6 +1722,7 @@ run_test test_doctor_fails_on_a_python_older_than_3_6
 run_test test_doctor_counts_streams_in_the_open_file_need
 run_test test_doctor_checks_the_disk_size_given
 run_test test_dry_run_touches_nothing
+run_test test_start_refuses_streams_0_as_the_agent_would
 run_test test_a_dry_run_start_shows_every_hosts_commands
 run_test test_a_dry_run_run_does_not_wait_out_the_run
 run_test test_a_dry_run_reload_changes_nothing_and_says_so
