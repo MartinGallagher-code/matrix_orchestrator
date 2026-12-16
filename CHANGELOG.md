@@ -9,6 +9,22 @@ All notable changes to this project are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project uses [semantic versioning](https://semver.org/).
 
+## [1.14.1] - 2026-12-16
+
+No stray "No such file or directory" from `mx stop`, `mx status` and the
+rest when an agent process exits as they look for it (shared_tools ticket
+MX-024, found while writing the mx book, MX-009).
+
+### Fixed
+
+- **A process that exits during the scan leaves nothing on stderr.**
+  Finding a directory's agents reads each process's working directory,
+  then its command line. One that exited between the two has no command
+  line left, and the shell reported the failed read itself, ahead of the
+  `2>/dev/null` written after it, so a stray "cannot open .../cmdline: No
+  such file" line could turn up in any command that looks for agents. The
+  read is now silenced as a whole.
+
 ## [1.14.0] - 2026-12-16
 
 The agent says what socket buffers the kernel granted it, and counts the

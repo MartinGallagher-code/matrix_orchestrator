@@ -66,7 +66,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from queue import Empty, Queue
 
-VERSION = "1.14.0"
+VERSION = "1.14.1"
 
 # ---------------------------------------------------------------------------
 # Wire format
@@ -2898,7 +2898,10 @@ _mx_ours() {
         [ "$_p" = "$$" ] && continue
         _c=$(readlink "$_e/cwd" 2>/dev/null) || continue
         [ "$_c" = "$1" ] || [ "$_c" = "$1 (deleted)" ] || continue
-        _a=$(tr '\\0' ' ' < "$_e/cmdline" 2>/dev/null)
+        # Braced: a process gone since its cwd was read has no cmdline, and
+        # the shell reports a failed < itself, before a 2>/dev/null after
+        # it would take effect (MX-024).
+        _a=$({ tr '\\0' ' ' < "$_e/cmdline"; } 2>/dev/null)
         case "$_a" in
             """ + AGENT_GLOB + """) echo "$_p" ;;
         esac
@@ -2911,7 +2914,7 @@ _mx_is_ours() {
     _c=$(readlink "$proc/$1/cwd" 2>/dev/null) || return 1
     [ -n "$2" ] || return 1
     [ "$_c" = "$2" ] || [ "$_c" = "$2 (deleted)" ] || return 1
-    _a=$(tr '\\0' ' ' < "$proc/$1/cmdline" 2>/dev/null)
+    _a=$({ tr '\\0' ' ' < "$proc/$1/cmdline"; } 2>/dev/null)
     case "$_a" in
         """ + AGENT_GLOB + """) return 0 ;;
     esac

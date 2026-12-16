@@ -1684,6 +1684,39 @@ test_clean_removes_a_staging_dir_a_cut_short_deploy_left() {
     assert_no_file "$d" "the directory, mx's alone, is gone" || return 1
 }
 
+test_an_agent_that_exits_mid_scan_leaves_no_error() {
+    # MX-024: finding this directory's agents reads each process's cwd,
+    # then its cmdline. One that exits between the two has no cmdline, and
+    # the shell's own "No such file or directory" for the failed < went to
+    # stderr, past the 2>/dev/null written after it, into mx stop, status
+    # and the rest. A stand-in /proc (MX_PROC) holds such a process.
+    local fake="$TEST_TMPDIR/proc" dir="$TEST_TMPDIR/run" sh out err
+    mkdir -p "$fake/4001" "$fake/4002" "$dir"
+    ln -s "$dir" "$fake/4001/cwd"
+    ln -s "$dir" "$fake/4002/cwd"
+    printf 'python3\0mx.py\0agent\0--matrix\0matrix.csv\0--host\0a\0' \
+        > "$fake/4002/cmdline"
+    python3 -c 'import runpy, sys
+sys.stdout.write(runpy.run_path(sys.argv[1], run_name="mx_fn")["OURS_FN"])' \
+        "$MX" > ours.sh || return 1
+    for sh in sh bash; do
+        # The shell's own pid is given a cwd and no cmdline too, so that
+        # checking a pid file's pid reads a cmdline that is not there. The
+        # script is quoted for the inner shell to expand.
+        # shellcheck disable=SC2016
+        out=$(MX_PROC="$fake" "$sh" -c '. ./ours.sh
+mkdir -p "$proc/$$" && ln -s "$1" "$proc/$$/cwd"
+_mx_ours "$1"
+_mx_is_ours $$ "$1" || echo "$$ is not ours"
+rm -rf "${proc:?}/$$"' "$sh" "$dir" 2> err.txt)
+        err=$(cat err.txt)
+        assert_eq "" "$err" "$sh: nothing on stderr" || return 1
+        assert_contains "$out" "4002" "$sh: the agent still found" || return 1
+        assert_not_contains "$out" "4001" "$sh: the exited one is not" || return 1
+        assert_contains "$out" "is not ours" "$sh: no cmdline, not ours" || return 1
+    done
+}
+
 run_test test_bind_retargets_the_matrix_at_data_plane_addresses
 run_test test_bind_pattern_matching_no_host_fails_before_starting
 run_test test_reload_without_bind_keeps_a_run_started_with_bind
@@ -1754,4 +1787,5 @@ run_test test_a_new_remote_dir_is_made_private
 run_test test_mx_py_swapped_after_deploy_is_not_run
 run_test test_the_shared_remote_dir_opt_out_lifts_the_group_check_only
 run_test test_clean_removes_a_staging_dir_a_cut_short_deploy_left
+run_test test_an_agent_that_exits_mid_scan_leaves_no_error
 report_tests
