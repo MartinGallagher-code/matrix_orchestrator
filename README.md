@@ -344,7 +344,9 @@ in the matrix: any other report there, from a host no longer in the matrix
 or another matrix's run, is named and left out of the totals. If collecting
 fails on any host it summarises nothing and exits 1, since the files there
 may be an earlier run's; `--no-collect` summarises them as they are.
-`mx export` reads the same files.
+`mx export` reads the same files. The first line says what the figures
+cover: the last `--window` seconds (60 unless you say otherwise), all the
+reports hold if that is less, or the whole history with `--window 0`.
 
 ```
 mx summarize -- last 60s, 12 hosts, 132 flows, 64 bytes out -> 64 bytes back

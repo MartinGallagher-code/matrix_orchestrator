@@ -9,6 +9,22 @@ All notable changes to this project are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project uses [semantic versioning](https://semver.org/).
 
+## [1.13.3] - 2026-12-16
+
+The first line of `mx summarize`, and `mx export`'s header, say what span
+of reports they cover (shared_tools ticket MX-016, found while writing the
+mx book, MX-009).
+
+### Fixed
+
+- **The summary's first line gives the span it summarised.** It always
+  said `last 60s`, the `--window`, even of reports holding 30 seconds, and
+  `last 0s` of the whole history. It now says `last 60s` when the window
+  cut the reports, `last 30s, all the reports hold` when they hold less,
+  and `whole history, 30s` for `--window 0`. `mx export`'s header says the
+  same, and a summary that finds no client rows with `--window 0` no
+  longer says "in the last 0s".
+
 ## [1.13.2] - 2026-12-16
 
 The hints at the foot of `mx summarize` name the host they are about, with

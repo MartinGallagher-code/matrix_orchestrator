@@ -472,6 +472,24 @@ test_summarize_leaves_out_a_report_for_a_host_not_in_the_matrix() {
         "the totals are the matrix's hosts' alone" || return 1
 }
 
+test_the_summary_header_gives_the_span_it_summarised() {
+    # MX-016: the header said "last 60s", the --window, of reports holding
+    # 4s, and "last 0s" of the whole history.
+    write_matrix alpha beta || return 1
+    write_reports
+    run_mx summarize --no-collect --reports rep
+    assert_status 0 "$RUN_RC" || return 1
+    assert_contains "$RUN_OUT" "mx summarize -- last 4s, all the reports hold, 2 hosts" \
+        || return 1
+    run_mx summarize --no-collect --reports rep --window 0
+    assert_contains "$RUN_OUT" "mx summarize -- whole history, 4s, 2 hosts" || return 1
+    run_mx summarize --no-collect --reports rep --window 2
+    assert_contains "$RUN_OUT" "mx summarize -- last 2s, 2 hosts" "a window that cut" || return 1
+    run_mx export --no-collect --reports rep
+    assert_contains "$RUN_OUT" "export -- 2 host(s), last 4s, all the reports hold," \
+        "export's header the same" || return 1
+}
+
 test_export_with_a_matrix_leaves_out_a_host_not_in_it() {
     write_matrix alpha beta || return 1
     write_reports
@@ -529,4 +547,5 @@ run_test test_export_of_a_real_run
 run_test test_summarize_leaves_out_a_report_for_a_host_not_in_the_matrix
 run_test test_export_with_a_matrix_leaves_out_a_host_not_in_it
 run_test test_summarize_stops_when_collecting_fails
+run_test test_the_summary_header_gives_the_span_it_summarised
 report_tests
