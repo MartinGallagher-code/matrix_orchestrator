@@ -836,6 +836,52 @@ test_doctor_checks_the_hosts() {
     assert_contains "$RUN_OUT" "agent_running=no" || return 1
 }
 
+test_doctor_fails_on_a_host_with_no_python() {
+    # MX-013: doctor marked the host and still said the fleet looked ready,
+    # with status 0.
+    setup_fleet "$(pick_port)" --pps 500 || return 1
+    MX_PYTHON=no-such-python run_mx doctor
+    assert_status 1 "$RUN_RC" "a host with no python is not ready" || return 1
+    assert_contains "$RUN_OUT" "MISSING python" || return 1
+    assert_not_contains "$RUN_OUT" "fleet looks ready" || return 1
+}
+
+test_doctor_fails_on_a_python_older_than_3_6() {
+    setup_fleet "$(pick_port)" --pps 500 || return 1
+    cat > "$FAKE_BIN/oldpython" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in
+    -V) echo "Python 2.7.18" >&2 ;;
+    *) exit 1 ;;
+esac
+EOF
+    chmod +x "$FAKE_BIN/oldpython"
+    MX_PYTHON=oldpython run_mx doctor
+    assert_status 1 "$RUN_RC" || return 1
+    assert_contains "$RUN_OUT" "Python 2.7.18 PYTHON-TOO-OLD(need>=3.6)" || return 1
+}
+
+test_doctor_counts_streams_in_the_open_file_need() {
+    setup_fleet "$(pick_port)" --pps 500 || return 1
+    local out rc
+    # Two hosts: one peer each, 1 + 64 descriptors with one stream, and
+    # 40 + 64 = 104 with forty, over a hard limit of 100.
+    out=$(ulimit -n 100 && python3 "$MX" doctor 2>&1); rc=$?
+    assert_status 0 "$rc" "one stream fits under 100" || { echo "$out" >&2; return 1; }
+    out=$(ulimit -n 100 && python3 "$MX" doctor --streams 40 2>&1); rc=$?
+    assert_status 1 "$rc" "forty streams do not" || { echo "$out" >&2; return 1; }
+    assert_contains "$out" "FDS-TOO-LOW(need>104)" || return 1
+}
+
+test_doctor_checks_the_disk_size_given() {
+    setup_fleet "$(pick_port)" --pps 500 --disk requests || return 1
+    run_mx doctor
+    assert_status 0 "$RUN_RC" "the default size fits" || return 1
+    run_mx doctor --disk-size 100T
+    assert_status 1 "$RUN_RC" "100T does not" || return 1
+    assert_contains "$RUN_OUT" "DISK-SPACE-LOW(need>100T)" || return 1
+}
+
 test_dry_run_touches_nothing() {
     setup_fleet "$(pick_port)" --pps 500 || return 1
     run_mx start --dry-run
@@ -1595,6 +1641,10 @@ run_test test_clean_works_when_nothing_is_running
 run_test test_clean_on_a_never_deployed_fleet_is_harmless
 run_test test_run_does_the_whole_thing
 run_test test_doctor_checks_the_hosts
+run_test test_doctor_fails_on_a_host_with_no_python
+run_test test_doctor_fails_on_a_python_older_than_3_6
+run_test test_doctor_counts_streams_in_the_open_file_need
+run_test test_doctor_checks_the_disk_size_given
 run_test test_dry_run_touches_nothing
 run_test test_a_matrix_by_another_name_is_still_deployed_as_matrix_csv
 run_test test_a_killed_agent_leaves_no_worker_sending

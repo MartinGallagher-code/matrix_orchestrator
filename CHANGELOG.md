@@ -9,6 +9,40 @@ All notable changes to this project are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project uses [semantic versioning](https://semver.org/).
 
+## [1.13.0] - 2026-12-16
+
+`mx doctor` fails on the problems it finds, and checks what the run will
+need (shared_tools ticket MX-013, found while writing the mx book,
+MX-009); and a worker whose agent died before it had started stops
+(MX-026).
+
+### Added
+
+- **`mx doctor --streams N` and `--disk-size SIZE`**: the values you will
+  start with. Each `--streams` is a socket to every peer, so it raises the
+  open-file limit a host needs (peers x streams + 64); `--disk-size` is the
+  free space a `--disk` matrix needs in `--remote-dir`.
+
+### Fixed
+
+- **`mx doctor` exits 1 for a host it marks.** It printed `MISSING
+  python`, `FDS-TOO-LOW` or `DISK-SPACE-LOW` for a host, then said "fleet
+  looks ready" with status 0, so `mx doctor && mx start` started anyway.
+  Now any marked host fails it, and its closing line says what each mark
+  needs.
+- **It checks for Python 3.6 or later**, which mx needs on every host, and
+  marks an older one `PYTHON-TOO-OLD(need>=3.6)`; it used to print the
+  version and pass it.
+- **The disk check uses `--disk-size`**, where it always assumed 1 GB, and
+  **the open-file check counts `--streams`**, which it ignored.
+- **A worker whose agent died before it had started stops.** A worker
+  stops when its agent goes, by watching for its parent to change; but it
+  learnt who its parent was only once its setup was done. An agent killed
+  before then (a busy host, a `kill` straight after `mx start`) had already
+  left it to be adopted, so it took the adopter for its parent and sent
+  until `--duration`, which `mx run` does not give. The agent now tells
+  each worker its pid before it forks them.
+
 ## [1.12.4] - 2026-12-16
 
 `mx summarize` totals only this matrix's reports, and summarises nothing

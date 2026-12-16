@@ -66,7 +66,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from queue import Empty, Queue
 
-VERSION = "1.12.4"
+VERSION = "1.13.0"
 
 # ---------------------------------------------------------------------------
 # Wire format
@@ -1441,7 +1441,7 @@ def _worker_loop(wid, view, me, cfg, flow_specs, stop, queue):
     last_report = monotonic()
     next_report = next_tick(last_report)
     deadline = last_report + cfg["duration"] if cfg["duration"] > 0 else None
-    parent = os.getppid()
+    parent = cfg.get("parent") or os.getppid()
 
     while not stop.is_set():
         now = monotonic()
@@ -2372,10 +2372,15 @@ def cmd_agent(args):
         # Before any worker forks, so they all inherit the raised limit.
         raise_fd_limit(len(specs), disk_fds)
 
+    # "parent": the agent's pid, taken here, before any worker forks. A
+    # worker that asked getppid() for it once its setup was done got init's,
+    # or a subreaper's, when the agent had died meanwhile -- and then never
+    # saw its parent change, and sent until --duration (MX-026).
     cfg = {"sndbuf": args.sndbuf, "rcvbuf": args.rcvbuf, "bind_ip": bind_ip,
            "interval": args.interval, "duration": args.duration,
            "nlayers": lay.layers if lay else 1,
-           "dwell": lay.dwell if lay else 0.0}
+           "dwell": lay.dwell if lay else 0.0,
+           "parent": os.getpid()}
 
     # The disk file is made ready here, in the parent, before any worker
     # forks: every worker then opens its own handle on a file that is
@@ -5738,7 +5743,9 @@ def cmd_doctor(args):
     # Every flow is a socket. The agent raises its own SOFT fd limit at
     # startup (no privilege needed), so the only real constraint is the
     # HARD limit -- checked on the hosts, where the sockets open.
-    need_fds = len(m.hosts) - 1 + 64      # flows + listeners/report/headroom
+    # --streams opens that many sockets to each peer (MX-013).
+    need_fds = (len(m.hosts) - 1) * max(1, args.streams) + 64
+    #           flows x streams, + listeners/report/headroom
     # With --disk, the data file lives in --remote-dir: report the space on
     # the filesystem that will hold it (the directory itself, or the
     # nearest parent that exists yet).
@@ -5752,8 +5759,8 @@ low=""
 [ -n "$kb" ] && [ "$kb" -lt {need_kb} ] 2>/dev/null \
     && low=" DISK-SPACE-LOW(need>{size})"
 extra="; disk_free=$((${{kb:-0}} / 1048576))G$low"
-""".format(d=shlex.quote(fleet.dir), size=DEFAULT_DISK_SIZE,
-           need_kb=resolve_disk_size(DEFAULT_DISK_SIZE) // 1024)
+""".format(d=shlex.quote(fleet.dir), size=args.disk_size,
+           need_kb=resolve_disk_size(args.disk_size) // 1024)
     # agent_running is about this --remote-dir's agent: by its pid file, as
     # `status` does, or with that lost by its working directory. Another
     # matrix's agent on the same host does not make this one busy.
@@ -5761,7 +5768,14 @@ extra="; disk_free=$((${{kb:-0}} / 1048576))G$low"
     # whose directory start would refuse is not called ready.
     script = OURS_FN + DIR_CHECK_FN + """
 extra=""{disk}
-py=$({py} -V 2>&1 || echo 'MISSING python')
+old=""
+if command -v {py} >/dev/null 2>&1; then
+    py=$({py} -V 2>&1)
+    {py} -c 'import sys; sys.exit(sys.version_info < (3, 6))' 2>/dev/null \
+        || old=" PYTHON-TOO-OLD(need>=3.6)"
+else
+    py='MISSING python'
+fi
 d={d}
 running=no
 r=$(cd "$d" 2>/dev/null && pwd -P)
@@ -5779,9 +5793,13 @@ fds=$(ulimit -Hn 2>/dev/null || echo ?)
 low=""
 [ "$fds" != unlimited ] && [ "$fds" -lt {need} ] 2>/dev/null \
     && low=" FDS-TOO-LOW(need>{need})"
-echo "$py; cores=$(nproc 2>/dev/null || echo ?); nofile_hard=$fds$low; agent_running=$running$extra"
+echo "$py$old; cores=$(nproc 2>/dev/null || echo ?); nofile_hard=$fds$low; agent_running=$running$extra"
 _mx_shared={shared}
 _mx_dir_check {dp} || {{ echo "REFUSED: --remote-dir $_mx_bad. {how}"; exit 1; }}
+# A marked host is not ready: say so in the exit status too (MX-013).
+case "$py$old$low$extra" in
+    *MISSING*|*TOO-OLD*|*TOO-LOW*|*SPACE-LOW*) exit 1 ;;
+esac
 """.format(py=shlex.quote(fleet.python), need=need_fds,
            disk=disk_check, d=shlex.quote(fleet.dir), pid=PID_NAME,
            shared="1" if fleet.shared else "0",
@@ -5791,9 +5809,12 @@ _mx_dir_check {dp} || {{ echo "REFUSED: --remote-dir $_mx_bad. {how}"; exit 1; }
                         "checking hosts (ssh + python + fd limit)")
     if failed:
         log("[mx] fix those hosts first: key-based ssh must work "
-            "non-interactively (ssh-copy-id), `%s` must exist, and a "
-            "--remote-dir marked REFUSED must be the ssh user's own."
-            % fleet.python)
+            "non-interactively (ssh-copy-id); `%s` must be Python 3.6 or "
+            "later (MISSING, PYTHON-TOO-OLD); a host marked FDS-TOO-LOW needs "
+            "its HARD open-file limit above %d (limits.conf / systemd "
+            "LimitNOFILE); one marked DISK-SPACE-LOW needs more free space "
+            "where --remote-dir is; and a --remote-dir marked REFUSED must "
+            "be the ssh user's own." % (fleet.python, need_fds))
         return 1
     if need_fds > 512:
         log("[mx] every peer is one socket (~%d per agent here, more with "
@@ -6282,6 +6303,14 @@ def build_parser():
 
     d = sub.add_parser("doctor", help="check ssh and python on every host")
     _add_fleet_flags(d)
+    d.add_argument("--streams", type=int, default=1, metavar="N",
+                   help="the --streams you will start with: each is a socket "
+                        "to every peer, so it raises the open-file limit a "
+                        "host needs (default: %(default)s)")
+    d.add_argument("--disk-size", default=DEFAULT_DISK_SIZE, metavar="SIZE",
+                   help="with a --disk matrix: the --disk-size you will start "
+                        "with, the free space each host needs in --remote-dir "
+                        "(default: %(default)s)")
 
     a = sub.add_parser("agent", help="the per-host worker (started by `mx start`)")
     a.add_argument("--matrix", default=DEFAULT_MATRIX,
