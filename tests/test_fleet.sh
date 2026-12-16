@@ -650,6 +650,17 @@ test_clean_reports_an_mx_file_it_could_not_delete() {
     assert_file_exists "$d/report.csv/inside" || return 1
 }
 
+test_clean_help_says_a_symlinked_remote_dir_is_refused() {
+    # MX-022: the help said a symlinked --remote-dir was followed to delete
+    # mx's files, where clean refuses it (test_a_symlinked_remote_dir_is_refused).
+    run_mx clean --help
+    assert_status 0 "$RUN_RC" || return 1
+    local text; text=$(printf '%s\n' "$RUN_OUT" | tr -s ' \n' ' ')
+    assert_contains "$text" "is a symlink, with or without a trailing slash, or is not a directory, is refused on that host" \
+        || return 1
+    assert_not_contains "$text" "followed to delete" || return 1
+}
+
 test_a_symlinked_remote_dir_is_refused() {
     # A symlinked --remote-dir: rm -rf took only the link and left every
     # file mx wrote (MX-004), and with a trailing slash, `rm -rf link/`, GNU
@@ -1708,6 +1719,7 @@ run_test test_clean_keeps_what_mx_did_not_write
 run_test test_clean_removes_every_file_a_run_can_leave
 run_test test_clean_reports_an_mx_file_it_could_not_delete
 run_test test_a_symlinked_remote_dir_is_refused
+run_test test_clean_help_says_a_symlinked_remote_dir_is_refused
 run_test test_clean_keeps_a_directory_rmdir_cannot_remove
 run_test test_clean_leaves_a_remote_dir_that_is_not_a_directory
 run_test test_a_remote_dir_no_host_can_use_is_refused

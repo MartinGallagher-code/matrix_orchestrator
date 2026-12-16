@@ -66,7 +66,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from queue import Empty, Queue
 
-VERSION = "1.13.8"
+VERSION = "1.13.9"
 
 # ---------------------------------------------------------------------------
 # Wire format
@@ -4208,10 +4208,12 @@ def _clean_block(rdir):
     - A staging directory a cut-short deploy left (`STAGE_GLOB`) goes too.
     - `cmd_clean` puts `_dir_guard` in front of this, so a symlink, or
       something that is not a directory, is refused before anything here
-      runs (MX-006). The branches below for them stay as a second line: a
-      symlink is followed to delete mx's files, and then kept, with the
-      directory it points to; something that is not a directory is left
-      alone. Trailing slashes are dropped first, so `link/` is the link.
+      runs (MX-006), and that is what clean does with one: its help says so
+      (MX-022). The branches below for them are a second line only, never
+      reached through `cmd_clean`: were they, a symlink would be followed to
+      delete mx's files, and then kept, with the directory it points to;
+      something that is not a directory would be left alone. Trailing
+      slashes are dropped first, so `link/` is the link.
     - An mx file clean could not delete (a directory by that name, say) fails
       with a LEFTOVER line too: mx's own trace is not gone.
 
@@ -6604,10 +6606,12 @@ def build_parser():
                     "else, or cannot be removed (a mount point), it is kept "
                     "with everything else in it, and clean fails with a "
                     "LEFTOVER line naming what is there. A --remote-dir that "
-                    "is a symlink, with or without a trailing slash, is "
-                    "followed to delete mx's files, then kept with the "
-                    "directory it points to: mx made neither. One that is not "
-                    "a directory is left alone. clean also fails, and says "
+                    "is a symlink, with or without a trailing slash, or is "
+                    "not a directory, is refused on that host, as every "
+                    "command refuses it: nothing is stopped or deleted, and "
+                    "the link and what it points to are left alone "
+                    "(--allow-shared-remote-dir does not change that). clean "
+                    "also fails, and says "
                     "what is left, when an mx file or an agent survives, and "
                     "on a host with no /proc whose agent.pid is lost while an "
                     "mx agent runs, where it deletes nothing because it "
