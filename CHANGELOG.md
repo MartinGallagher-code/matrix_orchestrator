@@ -25,8 +25,10 @@ ticket MX-010, found while writing the mx book, MX-009).
   prepared, only after the same check the launch makes, under the
   directory's lock: a host whose agent is running keeps its files, the
   staging copy is removed, and the host is refused as before ("already
-  running -- mx stop first"). A host that is not running is copied to and
-  started as it was. `mx reload`, which copies to the hosts it is about to
+  running -- mx stop first"). A host whose lock another start or reload
+  holds at that moment is refused the same way, with that message, so two
+  starts at once still leave one agent on every host. A host that is not
+  running is copied to and started as it was. `mx reload`, which copies to the hosts it is about to
   restart, is unchanged.
 
 ## [1.12.1] - 2026-12-15

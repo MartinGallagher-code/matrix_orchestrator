@@ -2739,10 +2739,13 @@ PGREP = "pgrep -f '%s'" % AGENT_RE
 #
 # `_mx_running DIR` says whether this directory's agent is running, by its
 # pid file or, with that lost, by the search, and prints the refusal start
-# gives. start asks it under the lock before it moves a copy into place,
-# before it prepares a data file and before it launches, so a second start
-# on a running fleet changes nothing there (MX-010). It runs in the
-# directory, so the pid file is found by its own name.
+# gives. start asks it under the lock at three points: before it moves a
+# copy into place, before it prepares a data file, and before it launches,
+# so a second start on a running fleet changes nothing there (MX-010). It
+# runs in the directory, so the pid file is found by its own name. The first
+# two take the lock with `_mx_trylock`, which returns where `_mx_lock`
+# exits, so a host whose lock another start holds is refused there like a
+# running one, and the start goes on with the others.
 #
 # None of this can see the snippet that runs it, because no snippet holds
 # an agent's command line as text: `_launch_cmd` gives the matrix's name
@@ -2800,15 +2803,16 @@ _mx_sweep() {
         _swept=killed
     fi
 }
-_mx_lock() {
+_mx_trylock() {
     command -v flock >/dev/null 2>&1 || return 0
     [ -r . ] || return 0
     exec 9<.
     flock -n -E 75 9 2>/dev/null
     [ $? -eq 75 ] || return 0
     echo 'another mx start or reload is running in this directory -- let it finish, then mx status'
-    exit 1
+    return 1
 }
+_mx_lock() { _mx_trylock || exit 1; }
 _mx_running() {
     if [ -f """ + PID_NAME + """ ] && _mx_is_ours "$(cat """ + PID_NAME + """ 2>/dev/null)" "$1"; then
         echo 'already running -- mx stop first'
@@ -2920,9 +2924,12 @@ def _deploy(fleet, host, local_paths, refuse_running=False):
 
     The files are copied into a staging directory first and moved into
     place in one step. With `refuse_running` -- what start asks -- that step
-    takes the directory's lock and moves nothing while its agent runs: the
-    staging directory is removed and (DEPLOY_RUNNING, the refusal) returned,
-    so a second start leaves a running fleet's files as they were (MX-010).
+    takes the directory's lock and moves nothing while its agent runs, or
+    while another start or reload holds the lock: the staging directory is
+    removed and (DEPLOY_RUNNING, the refusal) returned, so a second start
+    leaves a running fleet's files as they were (MX-010). The host is then
+    refused where the agents start, and the others go on: two starts at once
+    still leave one agent on every host, whichever start launched it.
     reload does not ask: it copies to the hosts it is about to restart."""
     stage = STAGE_PREFIX + "%d.%s" % (os.getpid(), os.urandom(4).hex())
     names = [os.path.basename(p) for p in local_paths]
@@ -2941,9 +2948,8 @@ def _deploy(fleet, host, local_paths, refuse_running=False):
                            shlex.quote(n)) for n in names)
     check = ""
     if refuse_running:
-        check = ("_mx_lock\n"
-                 "if _mx_running \"$(pwd -P)\"; then rm -rf -- %s; exit %d; fi\n"
-                 % (stage, DEPLOY_RUNNING))
+        check = ("if ! _mx_trylock || _mx_running \"$(pwd -P)\"; then "
+                 "rm -rf -- %s; exit %d; fi\n" % (stage, DEPLOY_RUNNING))
     rc, out = fleet.sh(host, _dir_guard(fleet)
                        + (OURS_FN if refuse_running else "")
                        + "cd %s || exit 1\n%s%s && rmdir -- %s\n"
@@ -3636,8 +3642,9 @@ def _disk_prep_script(fleet, flags, refuse_running=False):
     size = _flag_value(flags, "--disk-size")
     check = ""
     if refuse_running:
-        check = OURS_FN + ("cd %s || exit 1\n_mx_lock\n"
-                           "if _mx_running \"$(pwd -P)\"; then exit %d; fi\n"
+        check = OURS_FN + ("cd %s || exit 1\n"
+                           "if ! _mx_trylock || _mx_running \"$(pwd -P)\"; "
+                           "then exit %d; fi\n"
                            % (shlex.quote(fleet.dir), DEPLOY_RUNNING))
     return _dir_guard(fleet) + check + ("%s%s %s agent --prepare-disk%s"
             % ("" if refuse_running else "cd %s && " % shlex.quote(fleet.dir),
