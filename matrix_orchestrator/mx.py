@@ -66,7 +66,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from queue import Empty, Queue
 
-VERSION = "1.12.3"
+VERSION = "1.12.4"
 
 # ---------------------------------------------------------------------------
 # Wire format
@@ -4534,6 +4534,26 @@ def _trim_note(trim):
             % " and ".join(parts)) if parts else ""
 
 
+def _report_paths(reports, m):
+    """The reports to read from the folder `reports`: `<host>.csv` for each
+    host of the matrix `m` that has one. Any other .csv there -- a host no
+    longer in the matrix, another matrix's run -- is named on stderr and
+    left out, where it used to be added into the totals (MX-012). With no
+    matrix (`mx export --no-collect` without one), every .csv is read."""
+    if not os.path.isdir(reports):
+        return []
+    names = sorted(f for f in os.listdir(reports) if f.endswith(".csv"))
+    if m is None:
+        return [os.path.join(reports, f) for f in names]
+    ours = ["%s.csv" % h for h in m.hosts]
+    strays = [f for f in names if f not in ours]
+    if strays:
+        sys.stderr.write("[mx] left out %d report(s) in %s/ for hosts not in "
+                         "the matrix: %s\n" % (len(strays), reports,
+                                               ", ".join(strays)))
+    return [os.path.join(reports, f) for f in ours if f in names]
+
+
 def _read_reports(paths):
     rows = []
     for p in paths:
@@ -4549,11 +4569,15 @@ def _read_reports(paths):
 
 def cmd_summarize(args):
     m = load_matrix(args.matrix)
-    if not args.no_collect:
-        cmd_collect(args)
-    paths = sorted(os.path.join(args.reports, f)
-                   for f in os.listdir(args.reports)
-                   if f.endswith(".csv")) if os.path.isdir(args.reports) else []
+    # A host whose collect failed would be summarised from whatever its file
+    # here held before, an earlier run's for all anyone knows, and the totals
+    # passed off as this run's with status 0 (MX-012).
+    if not args.no_collect and cmd_collect(args):
+        die("collecting failed, so the reports in %s/ may not be this run's "
+            "-- nothing summarised. Fix the hosts above, or `mx summarize "
+            "--no-collect` to summarise the files as they are" % args.reports,
+            code=1)
+    paths = _report_paths(args.reports, m)
     if not paths:
         die("no reports in %s/ -- is the run started? (mx status)" % args.reports)
 
@@ -5367,9 +5391,7 @@ def cmd_export(args):
         finally:
             sys.stdout = saved
 
-    paths = sorted(os.path.join(args.reports, f)
-                   for f in os.listdir(args.reports)
-                   if f.endswith(".csv")) if os.path.isdir(args.reports) else []
+    paths = _report_paths(args.reports, m)
     if not paths:
         die("no reports in %s/ -- is the run started? (mx status)" % args.reports)
     rows = _read_reports(paths)

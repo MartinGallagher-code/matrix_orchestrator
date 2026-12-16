@@ -337,7 +337,9 @@ test_export_measures_against_the_nic_when_told_its_rate() {
 }
 
 test_export_tells_going_quiet_apart_from_never_starting() {
-    write_matrix alpha beta gamma
+    # delta is in the matrix: a report from a host that is not is left out
+    # (MX-012), and this is about one that is.
+    write_matrix alpha beta gamma delta
     write_reports
     # delta reported, but everything it wrote is older than the window.
     {
@@ -453,6 +455,51 @@ test_export_of_a_real_run() {
     assert_contains "$RUN_OUT" "mx_state	beta	REPORTING" || return 1
 }
 
+test_summarize_leaves_out_a_report_for_a_host_not_in_the_matrix() {
+    # MX-012: every .csv in the folder was added into the totals, whatever
+    # host or run it came from.
+    write_matrix alpha beta || return 1
+    write_reports
+    run_mx summarize --no-collect --reports rep --window 0
+    assert_status 0 "$RUN_RC" || return 1
+    local before; before=$(printf '%s\n' "$RUN_OUT" | grep -E '^  (REQUESTS|DELIVERED|TARGET)')
+    write_lonely_report
+    run_mx summarize --no-collect --reports rep --window 0
+    assert_status 0 "$RUN_RC" || return 1
+    assert_contains "$RUN_OUT" "left out 1 report(s) in rep/ for hosts not in the matrix: delta.csv" \
+        "the stray report is named" || return 1
+    assert_eq "$before" "$(printf '%s\n' "$RUN_OUT" | grep -E '^  (REQUESTS|DELIVERED|TARGET)')" \
+        "the totals are the matrix's hosts' alone" || return 1
+}
+
+test_export_with_a_matrix_leaves_out_a_host_not_in_it() {
+    write_matrix alpha beta || return 1
+    write_reports
+    write_lonely_report
+    run_mx export --no-collect --reports rep --window 0
+    assert_status 0 "$RUN_RC" || return 1
+    assert_contains "$RUN_OUT" "for hosts not in the matrix: delta.csv" || return 1
+    assert_not_contains "$RUN_OUT" "mx_request_gbps	delta	" "delta is not exported" || return 1
+    assert_contains "$RUN_OUT" "mx_request_gbps	alpha	" || return 1
+}
+
+test_summarize_stops_when_collecting_fails() {
+    # The hosts have no report to give, so collect fails; the old files in
+    # rep/ are not summarised as though they were this run's.
+    install_fake_ssh
+    write_matrix alpha beta || return 1
+    write_reports
+    cp rep/alpha.csv "$TEST_TMPDIR/alpha.before"
+    run_mx summarize --reports rep --window 0
+    assert_status 1 "$RUN_RC" "a failed collect fails the summary" || return 1
+    assert_contains "$RUN_OUT" "collecting failed" || return 1
+    assert_contains "$RUN_OUT" "--no-collect" "it says how to summarise anyway" || return 1
+    assert_not_contains "$RUN_OUT" "REQUESTS" "nothing is summarised" || return 1
+    run_mx summarize --no-collect --reports rep --window 0
+    assert_status 0 "$RUN_RC" "--no-collect summarises the files as they are" || return 1
+    assert_contains "$RUN_OUT" "REQUESTS" || return 1
+}
+
 run_test test_export_declares_and_files_every_host_overlay
 run_test test_export_computes_what_summarize_prints
 run_test test_export_does_not_average_a_blank_cell_as_zero
@@ -479,4 +526,7 @@ run_test test_export_json_is_one_object_per_line
 run_test test_export_appends_a_run_to_an_existing_results_file
 run_test test_export_says_where_to_look_when_there_is_nothing
 run_test test_export_of_a_real_run
+run_test test_summarize_leaves_out_a_report_for_a_host_not_in_the_matrix
+run_test test_export_with_a_matrix_leaves_out_a_host_not_in_it
+run_test test_summarize_stops_when_collecting_fails
 report_tests

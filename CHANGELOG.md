@@ -9,6 +9,29 @@ All notable changes to this project are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project uses [semantic versioning](https://semver.org/).
 
+## [1.12.4] - 2026-12-16
+
+`mx summarize` totals only this matrix's reports, and summarises nothing
+when collecting them fails (shared_tools ticket MX-012, found while
+writing the mx book, MX-009).
+
+### Fixed
+
+- **Only the matrix's hosts' reports are read.** `mx summarize` and
+  `mx export` read every `.csv` in the reports folder, so a report left
+  there from a host no longer in the matrix, or from another matrix's run,
+  was added into the totals, and TARGET could read above 100%. They now
+  read `<host>.csv` for each host in the matrix, and name any other report
+  on stderr ("left out 1 report(s) in reports/ for hosts not in the
+  matrix: delta.csv"). `mx export --no-collect` with no matrix still reads
+  every report, as it must.
+- **A failed collect fails the summary.** `mx summarize` collected first
+  but ignored whether that worked, so a host whose collect failed was
+  summarised from whatever its file held before, and the summary exited 0.
+  Now it summarises nothing and exits 1, saying so; `--no-collect`
+  summarises the files as they are. `mx run`, which summarises at its end,
+  exits 1 the same way.
+
 ## [1.12.3] - 2026-12-16
 
 `mx reload` without `--bind` no longer stops a run that was started with
