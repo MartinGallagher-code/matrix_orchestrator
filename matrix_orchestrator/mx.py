@@ -66,7 +66,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from queue import Empty, Queue
 
-VERSION = "1.13.6"
+VERSION = "1.13.7"
 
 # ---------------------------------------------------------------------------
 # Wire format
@@ -174,6 +174,16 @@ def pad_for(size):
 def _env(name, default):
     v = os.environ.get(name)
     return v if v else default
+
+
+def _jobs_arg(text):
+    """--jobs, or MX_JOBS as its default: a whole number."""
+    try:
+        return int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            "wants a whole number of hosts at a time, from --jobs or the "
+            "MX_JOBS variable (got %r)" % text)
 
 
 # ---------------------------------------------------------------------------
@@ -6295,7 +6305,10 @@ def _add_fleet_flags(p):
                    help="matrix CSV (default: %(default)s)")
     p.add_argument("--user", default=_env("MX_USER", _env("SSH_USER", "")),
                    help="ssh user (default: your ssh config)")
-    p.add_argument("--jobs", type=int, default=int(_env("MX_JOBS", "64")),
+    # A string default: argparse puts it through _jobs_arg only when the
+    # command runs, so a bad MX_JOBS is an error naming it there, and never
+    # a traceback while the parser is built, --help included (MX-020).
+    p.add_argument("--jobs", type=_jobs_arg, default=_env("MX_JOBS", "64"),
                    help="ssh fan-out concurrency (default: %(default)s)")
     p.add_argument("--remote-dir", default=_env("MX_REMOTE_DIR", DEFAULT_REMOTE_DIR),
                    help="working directory on each host: `mx clean` deletes "
@@ -6684,6 +6697,19 @@ COMMANDS = {
 
 
 def main(argv=None):
+    try:
+        return _main(argv)
+    except BrokenPipeError:
+        # Whatever reads mx's output went away (`mx summarize | head -1`):
+        # nothing more can reach it, so stop as a tool killed by SIGPIPE
+        # would, without a traceback. stdout goes to /dev/null first, or the
+        # interpreter's own flush at exit raises the same error (MX-020).
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        return 128 + 13
+
+
+def _main(argv=None):
     ap = build_parser()
     args = ap.parse_args(argv)
     if not args.cmd:
