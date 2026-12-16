@@ -9,6 +9,20 @@ All notable changes to this project are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project uses [semantic versioning](https://semver.org/).
 
+## [1.13.9] - 2026-12-16
+
+`mx clean --help` says what clean does with a symlinked `--remote-dir`
+(shared_tools ticket MX-022, found while writing the mx book, MX-009).
+
+### Fixed
+
+- **`mx clean --help` says a symlinked `--remote-dir` is refused**, as it
+  is. The help said such a directory "is followed to delete mx's files,
+  then kept with the directory it points to", which clean stopped doing in
+  1.12.0: the directory guard every command runs first refuses a symlink,
+  or anything that is not a directory, and `--allow-shared-remote-dir`
+  does not change that. The comment above the clean script says the same.
+
 ## [1.13.8] - 2026-12-16
 
 `--port` and `--streams` are checked where they are given, and a rate
