@@ -110,6 +110,31 @@ test_summarize_without_reports_explains_itself() {
     assert_contains "$RUN_OUT" "mx status" "the error suggests the next step" || return 1
 }
 
+test_full_help_lists_every_environment_variable() {
+    # MX-019: MX_ALLOW_SHARED_REMOTE_DIR, MX_SSH and MX_SCP were read but
+    # not listed. The list is checked against what the source reads, so a
+    # variable added later and left out fails here.
+    run_mx help
+    assert_status 0 "$RUN_RC" || return 1
+    local names name
+    names=$(grep -oE '(_env|environ\.get)\("[A-Z_]+"' "$MX" \
+        | grep -oE '"[A-Z_]+"' | tr -d '"' | grep -vx PATH | sort -u)
+    [ "$(printf '%s\n' "$names" | wc -l)" -ge 12 ] || {
+        echo "found too few variables in the source: $names" >&2; return 1; }
+    for name in $names; do
+        assert_contains "$RUN_OUT" "$name" "mx help must list $name" || return 1
+    done
+}
+
+test_top_and_top_hosts_show_their_defaults() {
+    # MX-019: the only flags whose help gave no default.
+    run_mx summarize --help
+    assert_contains "$RUN_OUT" "worst flows to list (default: 10)" || return 1
+    assert_contains "$RUN_OUT" "hosts to list (default: 15)" || return 1
+    run_mx check --help
+    assert_contains "$RUN_OUT" "hosts to list (default: 15)" || return 1
+}
+
 test_full_help_lists_every_switch_of_every_command() {
     run_mx help
     assert_status 0 "$RUN_RC" || return 1
@@ -153,6 +178,8 @@ test_version_is_bumped_and_consistent_everywhere() {
 
 run_test test_version_is_bumped_and_consistent_everywhere
 run_test test_full_help_lists_every_switch_of_every_command
+run_test test_full_help_lists_every_environment_variable
+run_test test_top_and_top_hosts_show_their_defaults
 run_test test_bare_invocation_points_somewhere
 run_test test_every_command_is_dispatchable_and_documented
 run_test test_version

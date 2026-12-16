@@ -9,6 +9,23 @@ All notable changes to this project are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project uses [semantic versioning](https://semver.org/).
 
+## [1.13.6] - 2026-12-16
+
+`mx help` lists every environment variable mx reads, and `--top` and
+`--top-hosts` give their defaults (shared_tools ticket MX-019, found while
+writing the mx book, MX-009).
+
+### Fixed
+
+- **Every environment variable is in `mx help`.** It left out
+  `MX_ALLOW_SHARED_REMOTE_DIR`, and `MX_SSH` and `MX_SCP`, whose flags are
+  hidden; it now lists them, and `MX_TEST_DISK_DELAY`, the test suite's
+  hook, marked as such. The CLI reference in the docs says the same, and a
+  test checks the list against the variables the source reads.
+- **`--top` and `--top-hosts` show their defaults** in `mx summarize
+  --help`, `mx run --help` and `mx check --help`, as every other flag with
+  one does.
+
 ## [1.13.5] - 2026-12-16
 
 `mx check` counts hosts, not caps, and says what an unpaced matrix and

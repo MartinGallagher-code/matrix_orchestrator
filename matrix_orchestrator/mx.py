@@ -66,7 +66,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from queue import Empty, Queue
 
-VERSION = "1.13.5"
+VERSION = "1.13.6"
 
 # ---------------------------------------------------------------------------
 # Wire format
@@ -6361,8 +6361,10 @@ def _add_report_flags(p):
                    help="local directory for collected reports (default: %(default)s)")
     p.add_argument("--window", type=int, default=60,
                    help="seconds of history to average (default: %(default)s)")
-    p.add_argument("--top", type=int, default=10, help="worst flows to list")
-    p.add_argument("--top-hosts", type=int, default=15, help="hosts to list")
+    p.add_argument("--top", type=int, default=10,
+                   help="worst flows to list (default: %(default)s)")
+    p.add_argument("--top-hosts", type=int, default=15,
+                   help="hosts to list (default: %(default)s)")
     p.add_argument("--grid", metavar="DIR",
                    help="also write per-pair pps/loss/rtt grid CSVs into DIR")
     p.add_argument("--no-collect", action="store_true",
@@ -6443,7 +6445,8 @@ def build_parser():
                    help="matrix CSV to check (default: %(default)s)")
     c.add_argument("--nic-gbps", type=float, help="per-host NIC bandwidth cap")
     c.add_argument("--nic-mpps", type=float, help="per-host NIC packet-rate cap, Mpps")
-    c.add_argument("--top", type=int, default=15, help="hosts to list")
+    c.add_argument("--top", type=int, default=15,
+                   help="hosts to list (default: %(default)s)")
 
     h = sub.add_parser("hints", help="what you want -> the command for it")
     h.add_argument("--servers", default=_env("MX_SERVERS", DEFAULT_SERVERS),
@@ -6656,9 +6659,17 @@ def cmd_full_help(ap):
             log(line)
     log("")
     log("=" * 74)
+    # Every variable mx reads, the ones without a flag in this help too
+    # (MX-019); tests/test_cli.sh checks this list against the source.
     log("environment variables (each is the default for the matching flag):")
     log("  MX_MATRIX MX_SERVERS MX_REPORTS MX_REMOTE_DIR MX_USER (or SSH_USER)")
     log("  MX_JOBS MX_PYTHON IPERF_BIND (same variable iperf-orchestrator uses)")
+    log("  MX_ALLOW_SHARED_REMOTE_DIR=1 (--allow-shared-remote-dir)")
+    log("and three with no flag in this help:")
+    log("  MX_SSH, MX_SCP      the ssh and scp commands mx runs (default:")
+    log("                      ssh, scp), for a wrapper around them")
+    log("  MX_TEST_DISK_DELAY  seconds added to every disk I/O, for mx's own")
+    log("                      test suite; leave it unset")
     return 0
 
 
