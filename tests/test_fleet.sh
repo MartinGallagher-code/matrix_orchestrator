@@ -903,6 +903,61 @@ EOF
     run_mx stop
 }
 
+install_fake_data_nic() {
+    # eth0 carries each host's login address, eth1 a data address derived
+    # from it: both loopback, so traffic on either really flows.
+    cat > "$FAKE_BIN/ip" <<'EOF'
+#!/usr/bin/env bash
+addr="${FAKE_HOST_ADDR:-127.0.0.1}"
+echo "2: eth0    inet ${addr}/8 scope global eth0"
+echo "3: eth1    inet 127.0.1.${addr##*.}/8 scope global eth1"
+EOF
+    chmod +x "$FAKE_BIN/ip"
+}
+
+test_reload_without_bind_keeps_a_run_started_with_bind() {
+    # MX-011: reload without --bind compared the stamps with the matrix of
+    # login addresses, restarted every host with its stamp's --bind and that
+    # matrix, and every agent refused to start: the whole run stopped.
+    setup_fleet "$(pick_port)" --pps 500 || return 1
+    install_fake_data_nic
+    run_mx start --interval 2 --duration 40 --bind eth1
+    assert_status 0 "$RUN_RC" "start --bind" || return 1
+    run_mx reload
+    assert_status 0 "$RUN_RC" "reload without --bind" || { run_mx stop; return 1; }
+    assert_contains "$RUN_OUT" "--bind 'eth1', as the agents were started" \
+        || { run_mx stop; return 1; }
+    assert_contains "$RUN_OUT" "nothing to restart" "the matrix is unchanged" \
+        || { run_mx stop; return 1; }
+    run_mx status
+    assert_not_contains "$RUN_OUT" "NOT-RUNNING" "every host still runs" || { run_mx stop; return 1; }
+    # An edit to one host's row restarts that host, on the data addresses.
+    awk -F, 'BEGIN{OFS=","} /^beta=/{$2=600} {print}' matrix.csv > m.new \
+        && mv m.new matrix.csv
+    run_mx reload
+    assert_status 0 "$RUN_RC" "reload of an edit, without --bind" || { run_mx stop; return 1; }
+    assert_contains "$(cat "$(host_dir 127.0.0.2)/matrix.csv")" "127.0.1.2" \
+        "the restarted host's matrix is retargeted" || { run_mx stop; return 1; }
+    sleep 1
+    run_mx status
+    assert_not_contains "$RUN_OUT" "NOT-RUNNING" "the restarted host came back" || { run_mx stop; return 1; }
+    run_mx stop
+}
+
+test_reload_with_another_bind_than_the_start_changes_nothing() {
+    setup_fleet "$(pick_port)" --pps 500 || return 1
+    install_fake_data_nic
+    run_mx start --interval 2 --duration 40 --bind eth1
+    assert_status 0 "$RUN_RC" "start --bind" || return 1
+    run_mx reload --bind eth0
+    assert_status 1 "$RUN_RC" "a reload with another --bind is refused" || { run_mx stop; return 1; }
+    assert_contains "$RUN_OUT" "nothing was changed" || { run_mx stop; return 1; }
+    assert_contains "$RUN_OUT" "started with --bind 'eth1'" || { run_mx stop; return 1; }
+    run_mx status
+    assert_not_contains "$RUN_OUT" "NOT-RUNNING" "nothing was stopped" || { run_mx stop; return 1; }
+    run_mx stop
+}
+
 test_bind_pattern_matching_no_host_fails_before_starting() {
     setup_fleet "$(pick_port)" --pps 500 || return 1
     cat > "$FAKE_BIN/ip" <<'EOF'
@@ -1498,6 +1553,8 @@ test_clean_removes_a_staging_dir_a_cut_short_deploy_left() {
 
 run_test test_bind_retargets_the_matrix_at_data_plane_addresses
 run_test test_bind_pattern_matching_no_host_fails_before_starting
+run_test test_reload_without_bind_keeps_a_run_started_with_bind
+run_test test_reload_with_another_bind_than_the_start_changes_nothing
 run_test test_streams_and_workers_reach_the_remote_agents
 run_test test_reload_restarts_only_the_host_whose_row_changed
 run_test test_reload_restarts_every_host_when_the_header_changes

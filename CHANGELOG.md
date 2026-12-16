@@ -9,6 +9,28 @@ All notable changes to this project are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project uses [semantic versioning](https://semver.org/).
 
+## [1.12.3] - 2026-12-16
+
+`mx reload` without `--bind` no longer stops a run that was started with
+it (shared_tools ticket MX-011, found while writing the mx book, MX-009).
+
+### Fixed
+
+- **A reload that leaves out `--bind` keeps a run started with
+  `--bind`.** Reload compared each host's stamp with the matrix of login
+  addresses, found every host changed, and restarted every agent with the
+  flags from its stamp, `--bind` among them, but with that matrix: each
+  agent bound to its data address, found its peers told to reach it at its
+  login address, and refused to start, so the whole run stopped. Now reload
+  asks the hosts first, as before, and takes the `--bind` the agents were
+  started with from their stamps ("--bind 'eth1', as the agents were
+  started"), so the matrix is retargeted as it was deployed.
+- **A reload whose `--bind` differs from the agents' is refused before
+  anything is changed**, saying which `--bind` they were started with; so
+  is a fleet whose agents were started with different ones. Reload asks
+  the hosts before it retargets the matrix now, so its "checking" line
+  comes before the "retargeted" one.
+
 ## [1.12.2] - 2026-12-16
 
 A second `mx start` on a running fleet changes nothing there (shared_tools
