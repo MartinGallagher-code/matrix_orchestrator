@@ -628,6 +628,48 @@ EOF
     fi
 }
 
+test_the_agent_logs_the_socket_buffers_the_kernel_granted() {
+    # MX-023: the kernel caps SO_RCVBUF at net.core.rmem_max without a
+    # word, and the agent asked for 8 MiB and never looked at what it got.
+    local p cap
+    cap=$(cat /proc/sys/net/core/rmem_max)
+    p=$(pick_port)
+    write_servers "$p" alpha beta > /dev/null
+    run_mx gen --servers servers.txt --pps 200
+    run_agents 3 alpha beta --workers 1 --rcvbuf $((cap * 2))
+    local log; log=$(cat rep/alpha.log)
+    assert_contains "$log" "WARNING: socket buffers: receive" || return 1
+    assert_contains "$log" "capped by net.core.rmem_max" || return 1
+    assert_contains "$log" "sysctl -w net.core.rmem_max=$((cap * 2))" \
+        "the fix, with the size asked" || return 1
+    # A buffer the kernel grants in full is logged, without a warning.
+    run_agents 3 alpha beta --workers 1 --rcvbuf 65536
+    log=$(cat rep/alpha.log)
+    assert_contains "$log" "socket buffers: receive 64.0 KiB, send" || return 1
+    assert_not_contains "$log" "WARNING: socket buffers" || return 1
+}
+
+test_sends_the_kernel_refuses_are_counted_and_summarised() {
+    # MX-023: a failed sendto() was dropped on the floor, so a send path
+    # that failed showed only as a shortfall or as loss. Sending to the
+    # broadcast address without SO_BROADCAST fails every time (EACCES).
+    local p; p=$(pick_port)
+    printf 'alpha=127.0.0.1:%d\nghost=255.255.255.255:%d\n' "$p" $((p + 1)) \
+        > servers.txt
+    run_mx gen --servers servers.txt --pps 200
+    assert_status 0 "$RUN_RC" || return 1
+    run_agents 5 alpha
+    assert_contains "$(cat rep/alpha.log)" "mx agent: worker 0: a send failed (" \
+        "the first refused send is logged, with its reason" || return 1
+    local refused; refused=$(csv_col rep/alpha.csv host send_errors)
+    assert_between 100 1000 "$refused" "send_errors per interval, near 400" || return 1
+    run_mx summarize --reports rep --no-collect --window 0
+    assert_contains "$RUN_OUT" "SEND ERR" || return 1
+    assert_contains "$RUN_OUT" "sends the kernel refused, most on alpha" || return 1
+    assert_contains "$(printf '%s' "$RUN_OUT" | tr -s ' \n' '  ')" \
+        "send(s) failed on 1 host(s), most on alpha" "and a hint" || return 1
+}
+
 run_test test_two_agents_hit_the_target_rate
 run_test test_multiple_workers_share_the_port_and_the_flows
 run_test test_one_row_per_peer_per_interval_however_many_workers
@@ -654,4 +696,6 @@ run_test test_summarize_writes_grids
 run_test test_agent_refuses_a_host_not_in_the_matrix
 run_test test_unpaced_flows_send_as_fast_as_they_can
 run_test test_a_worker_whose_agent_died_before_it_started_stops
+run_test test_the_agent_logs_the_socket_buffers_the_kernel_granted
+run_test test_sends_the_kernel_refuses_are_counted_and_summarised
 report_tests
