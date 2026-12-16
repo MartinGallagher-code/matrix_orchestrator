@@ -66,7 +66,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from queue import Empty, Queue
 
-VERSION = "1.12.1"
+VERSION = "1.12.2"
 
 # ---------------------------------------------------------------------------
 # Wire format
@@ -2737,6 +2737,13 @@ PGREP = "pgrep -f '%s'" % AGENT_RE
 # the lock for its whole run. A host without flock, or a directory that
 # cannot be locked, goes on without it. start and reload call it after `cd`.
 #
+# `_mx_running DIR` says whether this directory's agent is running, by its
+# pid file or, with that lost, by the search, and prints the refusal start
+# gives. start asks it under the lock before it moves a copy into place,
+# before it prepares a data file and before it launches, so a second start
+# on a running fleet changes nothing there (MX-010). It runs in the
+# directory, so the pid file is found by its own name.
+#
 # None of this can see the snippet that runs it, because no snippet holds
 # an agent's command line as text: `_launch_cmd` gives the matrix's name
 # through a variable. Were it there, every subshell `$(...)` forks -- same
@@ -2801,6 +2808,18 @@ _mx_lock() {
     [ $? -eq 75 ] || return 0
     echo 'another mx start or reload is running in this directory -- let it finish, then mx status'
     exit 1
+}
+_mx_running() {
+    if [ -f """ + PID_NAME + """ ] && _mx_is_ours "$(cat """ + PID_NAME + """ 2>/dev/null)" "$1"; then
+        echo 'already running -- mx stop first'
+        return 0
+    fi
+    _mx_scoped || return 1
+    _o=$(_mx_ours "$1")
+    [ -n "$_o" ] || return 1
+    # One line: the list unquoted on purpose, one pid a word.
+    echo "already running, though """ + PID_NAME + """ is lost (pid $(echo $_o)) -- mx stop first"
+    return 0
 }
 """
 
@@ -2891,9 +2910,20 @@ STAGE_PREFIX = ".mx-stage."
 STAGE_GLOB = ".mx-stage.*"   # a leading dot only an explicit "." matches
 
 
-def _deploy(fleet, host, local_paths):
+DEPLOY_RUNNING = 3     # what _deploy and start's disk step return for a host
+                       # whose agent is running, when asked to refuse one
+
+
+def _deploy(fleet, host, local_paths, refuse_running=False):
     """Copy `local_paths` into --remote-dir on `host`, making the directory
-    if need be, each under its own basename. Returns (rc, error text)."""
+    if need be, each under its own basename. Returns (rc, error text).
+
+    The files are copied into a staging directory first and moved into
+    place in one step. With `refuse_running` -- what start asks -- that step
+    takes the directory's lock and moves nothing while its agent runs: the
+    staging directory is removed and (DEPLOY_RUNNING, the refusal) returned,
+    so a second start leaves a running fleet's files as they were (MX-010).
+    reload does not ask: it copies to the hosts it is about to restart."""
     stage = STAGE_PREFIX + "%d.%s" % (os.getpid(), os.urandom(4).hex())
     names = [os.path.basename(p) for p in local_paths]
     d = shlex.quote(_dir_path(fleet.dir))
@@ -2909,12 +2939,22 @@ def _deploy(fleet, host, local_paths):
     moves = " && ".join("rm -f -- %s && mv -f -- %s/%s %s"
                         % (shlex.quote(n), stage, shlex.quote(n),
                            shlex.quote(n)) for n in names)
-    rc, out = fleet.sh(host, _dir_guard(fleet) + "cd %s && %s && rmdir -- %s\n"
-                       % (d, moves, stage))
+    check = ""
+    if refuse_running:
+        check = ("_mx_lock\n"
+                 "if _mx_running \"$(pwd -P)\"; then rm -rf -- %s; exit %d; fi\n"
+                 % (stage, DEPLOY_RUNNING))
+    rc, out = fleet.sh(host, _dir_guard(fleet)
+                       + (OURS_FN if refuse_running else "")
+                       + "cd %s || exit 1\n%s%s && rmdir -- %s\n"
+                       % (d, check, moves, stage))
+    if refuse_running and rc == DEPLOY_RUNNING:
+        return rc, out
     if rc != 0:
         fleet.sh(host, _dir_guard(fleet) + "cd %s && rm -rf -- %s\n"
                  % (d, stage))
-        return rc, out if out.startswith("REFUSED") else "copy failed: %s" % out
+        return rc, (out if out.startswith(("REFUSED", "another mx start"))
+                    else "copy failed: %s" % out)
     return 0, ""
 
 
@@ -3588,27 +3628,48 @@ def _flag_value(flags, name, default=None):
     return default
 
 
-def _disk_prep_script(fleet, flags):
+def _disk_prep_script(fleet, flags, refuse_running=False):
     """Shell that has the agent write its data file, or find it written,
-    with the --disk-size the agent itself will be started with."""
+    with the --disk-size the agent itself will be started with. With
+    `refuse_running` it writes nothing while this directory's agent runs,
+    and exits DEPLOY_RUNNING with the refusal (MX-010)."""
     size = _flag_value(flags, "--disk-size")
-    return _dir_guard(fleet) + ("cd %s && %s %s agent --prepare-disk%s"
-            % (shlex.quote(fleet.dir), shlex.quote(fleet.python),
+    check = ""
+    if refuse_running:
+        check = OURS_FN + ("cd %s || exit 1\n_mx_lock\n"
+                           "if _mx_running \"$(pwd -P)\"; then exit %d; fi\n"
+                           % (shlex.quote(fleet.dir), DEPLOY_RUNNING))
+    return _dir_guard(fleet) + check + ("%s%s %s agent --prepare-disk%s"
+            % ("" if refuse_running else "cd %s && " % shlex.quote(fleet.dir),
+               shlex.quote(fleet.python),
                os.path.basename(_agent_source()),
                " --disk-size %s" % shlex.quote(size) if size else ""))
 
 
-def _prepare_disks(fleet, flags):
+def _prepare_disks(fleet, flags, refused):
     """Write every host's data file before any agent starts. Done as its own
     step, and waited for, because a host still writing a gigabyte while its
     peers are already sending to it would open the run with loss that is
-    nothing to do with the network. Returns the number of failures."""
+    nothing to do with the network. Returns the number of failures.
+
+    `refused` maps a host whose agent is running to start's refusal: those
+    hosts are left alone, and one found running here is added to it."""
     size = resolve_disk_size(_flag_value(flags, "--disk-size",
                                          DEFAULT_DISK_SIZE))
-    script = _disk_prep_script(fleet, flags)
-    return fleet.each(lambda h: fleet.sh(h, script, timeout=DISK_PREP_TIMEOUT),
-                      "disk: preparing a %s data file (written once, reused "
-                      "by later runs)" % fmt_size(size))
+    script = _disk_prep_script(fleet, flags, refuse_running=True)
+    hosts = [h for h in fleet.matrix.hosts if h not in refused]
+    if not hosts:
+        return 0
+
+    def prep(host):
+        rc, out = fleet.sh(host, script, timeout=DISK_PREP_TIMEOUT)
+        if rc == DEPLOY_RUNNING:
+            refused[host] = out
+            return 0, ""
+        return rc, out
+
+    return fleet.each(prep, "disk: preparing a %s data file (written once, "
+                      "reused by later runs)" % fmt_size(size), hosts=hosts)
 
 
 def cmd_start(args, started=None):
@@ -3627,11 +3688,19 @@ def cmd_start(args, started=None):
     # What the agents will actually load -- retargeted by --bind, if given --
     # and so what their stamps are fingerprints of.
     staged = m
+    # A host whose agent is already running, and the refusal it gave: it
+    # gets no copy and no data file, and is reported once, where the agents
+    # start, as it always was (MX-010).
+    refused = {}
     if not args.no_deploy:
         matrix_src, staged, tmpdir = _stage_matrix(fleet, args, m)
 
         def deploy(host):
-            rc, out = _deploy(fleet, host, [agent_src, matrix_src])
+            rc, out = _deploy(fleet, host, [agent_src, matrix_src],
+                              refuse_running=True)
+            if rc == DEPLOY_RUNNING:
+                refused[host] = out
+                return 0, ""
             return (rc, out) if rc != 0 else (0, "deployed")
 
         try:
@@ -3641,7 +3710,7 @@ def cmd_start(args, started=None):
             if tmpdir:
                 shutil.rmtree(tmpdir, ignore_errors=True)
 
-    if staged.disk != "off" and _prepare_disks(fleet, flags):
+    if staged.disk != "off" and _prepare_disks(fleet, flags, refused):
         log("[mx] no agent was started: every host needs its data file first")
         return 1
 
@@ -3657,18 +3726,7 @@ d={d}
 cd "$d" 2>/dev/null || {{ echo 'not deployed (drop --no-deploy)'; exit 1; }}
 r=$(pwd -P)
 _mx_lock
-if [ -f {pid} ] && _mx_is_ours "$(cat {pid} 2>/dev/null)" "$r"; then
-    echo 'already running -- mx stop first'; exit 1
-fi
-if _mx_scoped; then
-    ours=$(_mx_ours "$r")
-    if [ -n "$ours" ]; then
-        # One line: the list unquoted on purpose, one pid a word.
-        ours=$(echo $ours)
-        echo "already running, though {pid} is lost (pid $ours) -- mx stop first"
-        exit 1
-    fi
-fi
+_mx_running "$r" && exit 1
 rm -f {log} {report} {pid} {stampfile}
 {cmd}
 agent_pid=$!
@@ -3687,6 +3745,8 @@ fi
            report=REPORT_NAME, cmd=_launch_cmd(fleet, host, flags),
            stampfile=STAMP_NAME,
            stamp=_stamp_write(host_fingerprint(staged, host), flags))
+        if host in refused:
+            return 1, refused[host]
         rc, out = fleet.sh(host, script)
         if rc == 0 and started is not None:
             started.append(host)
