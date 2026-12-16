@@ -9,6 +9,24 @@ All notable changes to this project are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project uses [semantic versioning](https://semver.org/).
 
+## [1.13.4] - 2026-12-16
+
+`mx export --json` writes nothing but JSON, and `--raw` keeps the mean and
+max RTT (shared_tools ticket MX-017, found while writing the mx book,
+MX-009).
+
+### Fixed
+
+- **`mx export --json` is NDJSON on every line.** It wrote the
+  tab-separated form's `#` header lines too, so a JSON reader failed on the
+  first line. With `--json` the header now goes to stderr, and the output
+  is one object per line and nothing else.
+- **`mx export --raw` carries `mx_rtt_avg` and `mx_rtt_max`.** A host row
+  has no mean or max RTT, so the raw export left both out, 19 overlays to
+  the windowed export's 21. They are worked out from the host's flows and
+  now written once per host, as the README says of every overlay derived
+  from more than one row.
+
 ## [1.13.3] - 2026-12-16
 
 The first line of `mx summarize`, and `mx export`'s header, say what span

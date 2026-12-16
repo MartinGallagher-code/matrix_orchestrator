@@ -413,6 +413,45 @@ EOF
     assert_contains "$(cat out.ndjson)" '"label": "Requests sent"' || return 1
 }
 
+test_export_json_is_json_on_every_line() {
+    # MX-017: --json wrote the tab-separated form's "#" header lines too, so
+    # a JSON reader failed on the first line of the file.
+    write_reports
+    run_mx export --no-collect --reports rep --window 0 --json -o out.ndjson
+    assert_status 0 "$RUN_RC" || return 1
+    python3 - out.ndjson <<'EOF' || return 1
+import json, sys
+for n, line in enumerate(open(sys.argv[1]), 1):
+    json.loads(line)
+assert n > 10, n
+EOF
+    # What the header said is still said, on stderr.
+    assert_contains "$RUN_OUT" "# run shape: 64 bytes out -> 64 bytes back" || return 1
+}
+
+test_export_raw_carries_the_mean_and_max_rtt() {
+    # MX-017: --raw left out mx_rtt_avg and mx_rtt_max, which a host row
+    # does not carry, where the windowed export has them.
+    write_reports
+    run_mx export --no-collect --reports rep --window 0 --raw --no-meta
+    assert_status 0 "$RUN_RC" || return 1
+    local t n
+    for t in mx_rtt_avg mx_rtt_max; do
+        n=$(printf '%s\n' "$RUN_OUT" | grep -c "^$t	alpha	")
+        assert_eq "1" "$n" "$t once per host" || return 1
+    done
+    assert_eq "100" "$(sample "$RUN_OUT" mx_rtt_avg alpha)" || return 1
+    assert_eq "900" "$(sample "$RUN_OUT" mx_rtt_max alpha)" || return 1
+    # Every overlay of the windowed export is in the raw one.
+    run_mx export --no-collect --reports rep --window 0 --no-meta
+    local windowed raw
+    windowed=$(printf '%s\n' "$RUN_OUT" | grep '^mx_' | cut -f1 | sort -u)
+    run_mx export --no-collect --reports rep --window 0 --raw --no-meta
+    raw=$(printf '%s\n' "$RUN_OUT" | grep '^mx_' | cut -f1 | sort -u)
+    assert_eq "" "$(comm -23 <(echo "$windowed") <(echo "$raw"))" \
+        "no overlay is missing from --raw" || return 1
+}
+
 test_export_appends_a_run_to_an_existing_results_file() {
     write_reports
     run_mx export --no-collect --reports rep --window 0 -o results.tsv --run one
@@ -541,6 +580,8 @@ run_test test_export_says_why_an_overlay_is_missing
 run_test test_export_header_says_what_the_numbers_are_of
 run_test test_export_refuses_a_field_that_would_break_the_line
 run_test test_export_json_is_one_object_per_line
+run_test test_export_json_is_json_on_every_line
+run_test test_export_raw_carries_the_mean_and_max_rtt
 run_test test_export_appends_a_run_to_an_existing_results_file
 run_test test_export_says_where_to_look_when_there_is_nothing
 run_test test_export_of_a_real_run

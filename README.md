@@ -1035,8 +1035,8 @@ of a percent in either direction.
 | Switch | What it changes |
 |---|---|
 | `--peers` | exports one sample per flow, tagged `peer=`, so the viewer draws the measured host-to-host pairs and offers its **draw measured flows** checkbox. On a full mesh the flows **fold into the headline overlays** — `mx_pps` (now `agg=sum`, so it still reduces to the host total), `mx_loss`, `mx_rtt_p99` — so the flow rides the metric you already picked, the way an iperf export does. A **layered** run can't fold (per-pair window-means don't sum to a rotating offered rate), so there the flows keep their own `mx_peer_pps` / `mx_peer_loss` / `mx_peer_rtt_p99` overlays, each tagged with its `layer=` |
-| `--raw` | adds one sample per host per report **interval** for the columns a host row carries, so the viewer can show min/max/p95 over the run; the overlays derived from more than one row are still written once per host |
-| `--json` | the same samples as NDJSON, one object per line, for a pipeline rather than a person |
+| `--raw` | adds one sample per host per report **interval** for the columns a host row carries, so the viewer can show min/max/p95 over the run; the overlays derived from more than one row (`mx_rtt_avg` and `mx_rtt_max` among them) are still written once per host |
+| `--json` | the same samples as NDJSON, one object per line and nothing else, for a pipeline rather than a person; the `#` header lines go to stderr |
 | `--window 0` | reduce the whole report history, not the last 60 s |
 | `--run LABEL` | tag every sample `run=LABEL` |
 | `--nic-gbps GBPS` | add `mx_line_util` and pin the throughput overlays to the NIC's rate rather than to whatever this run produced |
