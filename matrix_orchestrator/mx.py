@@ -66,7 +66,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from queue import Empty, Queue
 
-VERSION = "1.13.2"
+VERSION = "1.13.3"
 
 # ---------------------------------------------------------------------------
 # Wire format
@@ -4595,6 +4595,31 @@ def _window_rows(rows, window):
     return list(rows), None
 
 
+def _window_words(recent, window):
+    """What the rows of a summary or an export cover, in words (MX-016):
+    "last 60s" when --window cut them, "last 30s, all the reports hold" when
+    the reports hold less than the window, "whole history, 30s" for
+    --window 0. A row stands for the interval up to its timestamp, so the
+    span is first to last plus one interval: a host's gap between its rows.
+    """
+    by_host = {}
+    for r in recent:
+        by_host.setdefault(r.get("host"), set()).add(int(float(r["ts"])))
+    gaps = []
+    for stamps in by_host.values():
+        stamps = sorted(stamps)
+        if len(stamps) > 1:
+            gaps.append(min(b - a for a, b in zip(stamps, stamps[1:])))
+    every = [t for stamps in by_host.values() for t in stamps]
+    span = (max(every) - min(every) + (min(gaps) if gaps else 0)) \
+        if every else 0
+    if window <= 0:
+        return "whole history, %ds" % span
+    if span < window:
+        return "last %ds, all the reports hold" % span
+    return "last %ds" % window
+
+
 def _trim_note(trim):
     """What a trimmed window left out, in words, or ''."""
     if not trim:
@@ -4664,8 +4689,9 @@ def cmd_summarize(args):
 
     tx, srv, hostagg = _aggregate(recent)
     if not tx:
-        die("no client rows in the last %ds -- are the agents still running?"
-            % args.window)
+        die("no client rows in %s -- are the agents still running?"
+            % ("the reports" if args.window <= 0
+               else "the last %ds" % args.window))
 
     layered = m.layering is not None
     # How many complete intervals each host reported in the window: the
@@ -4705,8 +4731,9 @@ def cmd_summarize(args):
     rtt_max = max([a.peak("rtt_max_us") for a in tx.values()] or [0])
 
     log("")
-    log("mx summarize -- last %ds, %d hosts, %d flows, %d bytes out -> %d bytes back"
-        % (args.window, len(m.hosts), len(tx), tx_size, rx_size))
+    log("mx summarize -- %s, %d hosts, %d flows, %d bytes out -> %d bytes back"
+        % (_window_words(recent, args.window), len(m.hosts), len(tx),
+           tx_size, rx_size))
     if _trim_note(trim):
         log("(%s)" % _trim_note(trim))
     if layered:
@@ -5824,8 +5851,7 @@ def cmd_export(args):
     header = [
         "# mx %s export -- %d host(s), %s, %d sample(s)"
         % (VERSION, len(stats),
-           "whole history" if args.window <= 0 else "last %ds" % args.window,
-           len(out.samples)),
+           _window_words(recent, args.window), len(out.samples)),
         "# run shape: %d bytes out -> %d bytes back%s%s"
         % (tx_size, rx_size,
            ", %d layers x %gs dwell" % (m.layering.layers, m.layering.dwell)
