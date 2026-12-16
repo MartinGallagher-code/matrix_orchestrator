@@ -9,6 +9,30 @@ All notable changes to this project are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project uses [semantic versioning](https://semver.org/).
 
+## [1.14.0] - 2026-12-16
+
+The agent says what socket buffers the kernel granted it, and counts the
+sends the kernel refused (shared_tools ticket MX-023, found while writing
+the mx book, MX-009).
+
+### Added
+
+- **The socket buffers the kernel granted** open each agent's log: the
+  agent asked for an 8 MiB receive buffer (or `--rcvbuf`, and `--sndbuf`
+  if given) and never read back what it got. Linux caps the ask at
+  `net.core.rmem_max`, often 208 KiB, without a word, and a burst bigger
+  than the buffer is dropped before mx sees it. When the kernel grants
+  less than was asked the line starts `WARNING:` and gives the `sysctl`
+  that raises the cap.
+- **Refused sends are counted.** A send the kernel refused (a full send
+  buffer, no route) was dropped without a trace, so it showed only as a
+  flow short of its target or as loss. Each worker now logs the first one
+  with the kernel's reason, the report has a `send_errors` column on its
+  `dir=host` rows (the last column, so older reports read the same), the
+  agent's status line adds `send_errors=N` when there were any, and
+  `mx summarize` adds a `SEND ERR` line and a hint naming the host with
+  the most.
+
 ## [1.13.9] - 2026-12-16
 
 `mx clean --help` says what clean does with a symlinked `--remote-dir`

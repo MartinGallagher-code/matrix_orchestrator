@@ -369,6 +369,19 @@ mx summarize -- last 60s, 12 hosts, 132 flows, 64 bytes out -> 64 bytes back
 - **RTT** comes free with request/response: the sender stamps each
   request and the reply carries the stamp back, so no clock sync is
   involved and the number is a true round trip.
+- **SEND ERR**, shown only when there were any, counts the sends the
+  kernel refused before they reached the wire: a full socket send buffer,
+  or no route to the peer. A refused request leaves its flow short of
+  TARGET; a refused reply counts in LOSS, though the fabric never saw it.
+  A hint names the host with the most.
+
+Each agent's log (`mx logs`) opens with the socket buffers the kernel
+granted it, which can be less than was asked: Linux caps the receive buffer
+at `net.core.rmem_max` (often 208 KiB) without saying so, and the agent
+asks for 8 MiB (`mx start --rcvbuf`). When it gets less, the line starts
+`WARNING:` and gives the `sysctl` that raises the cap, since a burst
+bigger than the buffer is dropped before mx can count it. The first send
+each worker has refused is logged too, with the kernel's reason.
 
 Then a per-host table (worst delivery first), the worst flows, and a
 **WHAT TO DO NEXT** section that reads the numbers and tells you which
@@ -865,7 +878,7 @@ ts,host,dir,peer,size,rep_size,target_pps,pps,mbps,rep_pps,rep_mbps,
 loss_pct,rtt_avg_us,rtt_p50_us,rtt_p99_us,rtt_max_us,cpu_pct,cpu_max_pct,
 agent_cpu_pct,workers,layer,disk_rd_iops,disk_rd_mb_s,disk_rd_avg_us,
 disk_rd_p99_us,disk_wr_iops,disk_wr_mb_s,disk_wr_avg_us,disk_wr_p99_us,
-disk_busy_pct,disk_depth
+disk_busy_pct,disk_depth,send_errors
 ```
 
 `dir=tx` rows are this host as a client (requests it sent, replies it got
@@ -885,6 +898,10 @@ counts what the device moved, in whole 4 KiB blocks under `O_DIRECT`.
 `disk_busy_pct` is the busiest worker's share of its I/O capacity in use:
 time spent in disk calls over the interval times its `disk_depth`. At depth
 1 that is simply the share of the interval it spent blocked on the disk.
+
+`send_errors`, on `dir=host` rows, is the number of sends the kernel
+refused in the interval, requests and replies together. It is the last
+column, so a report written before it was added reads the same.
 
 On a layered run (`--dwell`) each `tx` row also carries its `layer`, and
 a switch leaves one *drain* row per finished flow: the replies that were

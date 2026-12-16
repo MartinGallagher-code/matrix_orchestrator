@@ -66,7 +66,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from queue import Empty, Queue
 
-VERSION = "1.13.9"
+VERSION = "1.14.0"
 
 # ---------------------------------------------------------------------------
 # Wire format
@@ -1273,6 +1273,62 @@ class Flow(object):
         return sock
 
 
+DEFAULT_RCVBUF = 8 * 1024 * 1024
+
+
+def socket_buffers(rcvbuf, sndbuf):
+    """What the kernel grants a socket asked for `rcvbuf` (0: the agent's
+    8 MiB) and `sndbuf` (0: nothing asked), read back from a socket set up
+    as the agent's are: [(name, asked or None, granted, sysctl)] (MX-023).
+
+    Linux reports twice what it grants -- the other half is its own
+    bookkeeping -- so the figure is halved there to compare with the ask.
+    A host whose net.core.rmem_max is below the ask silently gets less, and
+    a burst bigger than what it got is dropped with nothing else saying so.
+    """
+    out = []
+    linux = sys.platform.startswith("linux")
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        for name, opt, asked, sysctl in (
+                ("receive", socket.SO_RCVBUF, rcvbuf or DEFAULT_RCVBUF,
+                 "net.core.rmem_max"),
+                ("send", socket.SO_SNDBUF, sndbuf or None,
+                 "net.core.wmem_max")):
+            if asked:
+                try:
+                    sock.setsockopt(socket.SOL_SOCKET, opt, asked)
+                except OSError:
+                    pass
+            got = sock.getsockopt(socket.SOL_SOCKET, opt)
+            out.append((name, asked, got // 2 if linux else got, sysctl))
+    finally:
+        sock.close()
+    return out
+
+
+def socket_buffer_note(buffers):
+    """The agent's log line for `socket_buffers`, and whether any buffer is
+    short of what was asked: (line, short)."""
+    parts, short = [], []
+    for name, asked, got, sysctl in buffers:
+        if asked and got < asked:
+            parts.append("%s %s of the %s asked" % (name, fmt_size(got),
+                                                    fmt_size(asked)))
+            short.append((sysctl, asked))
+        else:
+            parts.append("%s %s%s" % (name, fmt_size(got),
+                                      "" if asked else " (the kernel's default)"))
+    line = "socket buffers: " + ", ".join(parts)
+    if short:
+        line = ("WARNING: " + line + " -- capped by %s, so a burst bigger "
+                "than the buffer is dropped before mx sees it. Raise the cap: "
+                "sysctl -w %s"
+                % (" and ".join(s for s, _a in short),
+                   " ".join("%s=%d" % (s, a) for s, a in short)))
+    return line, bool(short)
+
+
 class WorkerStats(object):
     """What one worker hands the parent at the end of an interval."""
 
@@ -1391,7 +1447,19 @@ def _worker_loop(wid, view, me, cfg, flow_specs, stop, queue):
 
     # Responder. Every worker binds the same port with SO_REUSEPORT so the
     # kernel fans inbound requests across them.
-    srv_counts = [[0, 0, 0, 0] for _ in range(len(view.hosts) + 1)]
+    # [requests in, their bytes, replies out, their bytes, failed replies]
+    srv_counts = [[0, 0, 0, 0, 0] for _ in range(len(view.hosts) + 1)]
+    first_send_error = []
+
+    def send_failed(exc):
+        # The kernel refused a send: counted in the report's send_errors;
+        # the first one's reason is logged, where `mx logs` shows it.
+        if not first_send_error:
+            first_send_error.append(str(exc))
+            sys.stderr.write("mx agent: worker %d: a send failed (%s); each "
+                             "one is counted in the report's send_errors\n"
+                             % (wid, exc))
+            sys.stderr.flush()
     srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     reuseport = getattr(socket, "SO_REUSEPORT", None)
@@ -1402,7 +1470,7 @@ def _worker_loop(wid, view, me, cfg, flow_specs, stop, queue):
             pass
     try:
         srv.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF,
-                       cfg["rcvbuf"] or 8 * 1024 * 1024)
+                       cfg["rcvbuf"] or DEFAULT_RCVBUF)
     except OSError:
         pass
     try:
@@ -1441,8 +1509,9 @@ def _worker_loop(wid, view, me, cfg, flow_specs, stop, queue):
                                         rx_size, fl.seq,
                                         int(monotonic() * 1e6))
                                    + (pad if body is None else body), fl.dest)
-                except OSError:
+                except OSError as exc:
                     fl.errors += 1
+                    send_failed(exc)
                     continue
                 fl.tx_pkts += 1
                 fl.tx_bytes += tx_size
@@ -1455,7 +1524,9 @@ def _worker_loop(wid, view, me, cfg, flow_specs, stop, queue):
                 try:
                     sock.sendto(pack(MAGIC, KIND_REP, 0, my_index, rsize, 0,
                                      sq, ts) + body, peer)
-                except OSError:
+                except OSError as exc:
+                    row[4] += 1
+                    send_failed(exc)
                     continue
                 row[2] += 1
                 row[3] += rsize
@@ -1535,8 +1606,9 @@ def _worker_loop(wid, view, me, cfg, flow_specs, stop, queue):
                 try:
                     sendto(pack(MAGIC, KIND_REQ, 0, my_index, tx_size, rx_size,
                                 seq, int(monotonic() * 1e6)) + body, dest)
-                except OSError:
+                except OSError as exc:
                     fl.errors += 1
+                    send_failed(exc)
                     break
                 sent += 1
                 sent_b += tx_size
@@ -1622,7 +1694,11 @@ def _worker_loop(wid, view, me, cfg, flow_specs, stop, queue):
                     try:
                         sendto(pack(MAGIC, KIND_REP, 0, my_index, rsize, 0,
                                     sq, ts) + rpad, peer)
-                    except OSError:
+                    except OSError as exc:
+                        # The kernel refused it: a full send buffer, no
+                        # route. Counted, where it used to vanish (MX-023).
+                        row[4] += 1
+                        send_failed(exc)
                         continue
                     row[2] += 1
                     row[3] += rsize
@@ -1797,13 +1873,14 @@ def _collect(wid, flows, srv_counts, view, me, prev, elapsed, cpu_pct,
         d_rxb = delta(("rxb", fl.key), fl.rx_bytes)
         d_sum = delta(("rs", fl.key), fl.rtt_sum)
         d_n = delta(("rn", fl.key), fl.rtt_n)
+        d_err = delta(("err", fl.key), fl.errors)
         hist = []
         for i, n in enumerate(fl.rtt_hist):
             hist.append(n - prev.get(("h", fl.key, i), 0))
             prev[("h", fl.key, i)] = n
         # A drained flow that caught no more replies has nothing left to
         # say; a row of zeroes would read as a flow that stalled.
-        if fl.draining and not (d_tx or d_rx or d_n):
+        if fl.draining and not (d_tx or d_rx or d_n or d_err):
             continue
         frows.append({
             "peer": fl.peer,
@@ -1823,6 +1900,7 @@ def _collect(wid, flows, srv_counts, view, me, prev, elapsed, cpu_pct,
             "rtt_p99": rtt_percentile(hist, 0.99) if d_n else None,
             "rtt_max": fl.rtt_max,
             "hist": hist,
+            "send_errors": d_err,
         })
 
     srows = []
@@ -1834,7 +1912,8 @@ def _collect(wid, flows, srv_counts, view, me, prev, elapsed, cpu_pct,
         d_reqb = delta(("sqb", peer), row[1])
         d_rep = delta(("sp", peer), row[2])
         d_repb = delta(("spb", peer), row[3])
-        if not (d_req or d_rep):
+        d_err = delta(("se", peer), row[4])
+        if not (d_req or d_rep or d_err):
             continue
         srows.append({
             "peer": peer,
@@ -1842,6 +1921,7 @@ def _collect(wid, flows, srv_counts, view, me, prev, elapsed, cpu_pct,
             "mbps": d_reqb * 8.0 / elapsed / 1e6,
             "rep_pps": d_rep / elapsed,
             "rep_mbps": d_repb * 8.0 / elapsed / 1e6,
+            "send_errors": d_err,
         })
     return WorkerStats(wid, int(time.time()), frows, srows, cpu_pct,
                        _collect_disk(disk_ios, depth, prev, elapsed))
@@ -1860,12 +1940,17 @@ DISK_FIELDS = ["disk_rd_iops", "disk_rd_mb_s", "disk_rd_avg_us",
                "disk_wr_avg_us", "disk_wr_p99_us", "disk_busy_pct",
                "disk_depth"]
 
+# send_errors (MX-023), on the host row: the sends the kernel refused in the
+# interval, requests and replies together -- a full send buffer, no route.
+# Last, so a report written before it reads the same.
 REPORT_FIELDS = ["ts", "host", "dir", "peer", "size", "rep_size", "target_pps",
                  "pps", "mbps", "rep_pps", "rep_mbps", "loss_pct",
                  "rtt_avg_us", "rtt_p50_us", "rtt_p99_us", "rtt_max_us",
                  "cpu_pct", "cpu_max_pct", "agent_cpu_pct", "workers",
-                 "layer"] + DISK_FIELDS
+                 "layer"] + DISK_FIELDS + ["send_errors"]
 NO_DISK = [""] * len(DISK_FIELDS)
+# A flow or peer row's cells after "layer": no disk, no send_errors.
+FLOW_TAIL = NO_DISK + [""]
 
 
 def _num(v, fmt="%.1f"):
@@ -1899,6 +1984,7 @@ def _merge_flow(a, b):
         "rtt_p99": rtt_percentile(hist, 0.99) if n else None,
         "rtt_max": max(a["rtt_max"], b["rtt_max"]),
         "hist": hist,
+        "send_errors": a.get("send_errors", 0) + b.get("send_errors", 0),
     }
 
 
@@ -1907,7 +1993,8 @@ def _merge_srv(a, b):
             "pps": a["pps"] + b["pps"],
             "mbps": a["mbps"] + b["mbps"],
             "rep_pps": a["rep_pps"] + b["rep_pps"],
-            "rep_mbps": a["rep_mbps"] + b["rep_mbps"]}
+            "rep_mbps": a["rep_mbps"] + b["rep_mbps"],
+            "send_errors": a.get("send_errors", 0) + b.get("send_errors", 0)}
 
 
 def _merge_disk(parts):
@@ -2058,7 +2145,7 @@ class Reporter(object):
                     "", "", "", _num(f["rep_pps"]), _num(f["rep_mbps"], "%.3f"),
                     "", _num(f["rtt_avg"], "%.0f"), _num(f["rtt_p50"], "%.0f"),
                     _num(f["rtt_p99"], "%.0f"), _num(f["rtt_max"], "%.0f"),
-                    "", "", "", "", _num(layer, "%d")] + NO_DISK)
+                    "", "", "", "", _num(layer, "%d")] + FLOW_TAIL)
                 continue
             self.csv.writerow([
                 now, self.host, "tx", peer, self.tx_size, self.rx_size,
@@ -2067,17 +2154,19 @@ class Reporter(object):
                 _num(f["loss"], "%.3f"), _num(f["rtt_avg"], "%.0f"),
                 _num(f["rtt_p50"], "%.0f"), _num(f["rtt_p99"], "%.0f"),
                 _num(f["rtt_max"], "%.0f"), "", "", "", "",
-                _num(layer, "%d")] + NO_DISK)
+                _num(layer, "%d")] + FLOW_TAIL)
 
         srv_pps = 0.0
+        send_errors = sum(f.get("send_errors", 0) for f in flows.values())
         for peer in sorted(srv):
             s = srv[peer]
             srv_pps += s["pps"]
+            send_errors += s.get("send_errors", 0)
             self.csv.writerow([
                 now, self.host, "rx", peer, self.tx_size, self.rx_size,
                 "", _num(s["pps"]), _num(s["mbps"], "%.3f"),
                 _num(s["rep_pps"]), _num(s["rep_mbps"], "%.3f"),
-                "", "", "", "", "", "", "", "", "", ""] + NO_DISK)
+                "", "", "", "", "", "", "", "", "", ""] + FLOW_TAIL)
 
         # The busiest worker, not the average: one pegged worker is the
         # ceiling even when its siblings are idle, and averaging hides it.
@@ -2106,12 +2195,12 @@ class Reporter(object):
             "", _num(rtt_percentile(hist, 0.50), "%.0f"),
             _num(rtt_percentile(hist, 0.99), "%.0f"), "",
             _num(cpu), _num(cpu_max), _num(agent_cpu), self.nworkers,
-            _num(cur_layer, "%d")] + _disk_cells(disk))
+            _num(cur_layer, "%d")] + _disk_cells(disk) + [send_errors])
         self.fh.flush()
         npeers = len(set(p for p, _l, drain in flows if not drain))
 
         log("ts=%d tx=%s/%s rx=%s serving=%s loss=%.2f%% rtt_p50=%s rtt_p99=%s "
-            "cpu=%s workers=%d peers=%d"
+            "cpu=%s workers=%d peers=%d%s"
             % (now, fmt_pps(tx_pps),
                "max" if unpaced and not target else fmt_pps(target),
                fmt_pps(rx_pps), fmt_pps(srv_pps),
@@ -2119,7 +2208,8 @@ class Reporter(object):
                fmt_us(rtt_percentile(hist, 0.50)),
                fmt_us(rtt_percentile(hist, 0.99)),
                "%.0f%%(max %.0f%%)" % (cpu, cpu_max) if cpu is not None else "n/a",
-               self.nworkers, npeers)
+               self.nworkers, npeers,
+               " send_errors=%d" % send_errors if send_errors else "")
             + (" layer=%d" % cur_layer if cur_layer is not None else "")
             + (" busiest_worker=%.0f%% of a core" % agent_cpu
                if agent_cpu is not None else "")
@@ -2498,6 +2588,9 @@ def cmd_agent(args):
            "" if matrix.disk == "off" else " disk=%s" % matrix.disk))
     if disk_note:
         log(disk_note)
+    # What the kernel granted, not what was asked: said once, at the start,
+    # where `mx logs` shows it (MX-023).
+    log(socket_buffer_note(socket_buffers(args.rcvbuf, args.sndbuf))[0])
     if lay:
         log("mx agent: layered -- %d layers of %d peers%s, dwell %gs, cycle "
             "%s; starting in layer %d"
@@ -4356,7 +4449,8 @@ class Agg(object):
 TX_KEYS = ["target_pps", "pps", "mbps", "rep_pps", "rep_mbps",
            "rtt_avg_us", "rtt_p50_us", "rtt_p99_us", "rtt_max_us"]
 HOST_KEYS = ["target_pps", "pps", "mbps", "rep_pps", "rep_mbps",
-             "cpu_pct", "cpu_max_pct", "agent_cpu_pct", "workers"] + DISK_FIELDS
+             "cpu_pct", "cpu_max_pct", "agent_cpu_pct", "workers"] \
+    + DISK_FIELDS + ["send_errors"]
 
 # The share of its time the busiest worker spends blocked on the disk, past
 # which the disk -- not the fabric, not the CPU -- is setting the pace; and
@@ -4821,6 +4915,16 @@ def cmd_summarize(args):
         % (loss, fwd_loss, max(0.0, loss - fwd_loss)))
     log("  RTT       avg %s over all flows; worst flow p50 %s  p99 %s  max %s"
         % (fmt_us(rtt_avg), fmt_us(rtt_p50), fmt_us(rtt_p99), fmt_us(rtt_max)))
+    # Sends the kernel refused, before the wire (MX-023): a refused request
+    # leaves its flow short of target, a refused reply reads as LOSS above.
+    send_errors = dict((h, int(a.sums.get("send_errors", 0)))
+                       for h, a in hostagg.items()
+                       if a.sums.get("send_errors"))
+    if send_errors:
+        worst = sorted(send_errors.items(), key=lambda kv: (-kv[1], kv[0]))
+        log("  SEND ERR  %10s       sends the kernel refused, most on %s (%s)"
+            % (fmt_count(sum(send_errors.values())), worst[0][0],
+               fmt_count(worst[0][1])))
 
     disk = _disk_summary(hostagg)
     if disk:
@@ -5015,7 +5119,8 @@ def cmd_summarize(args):
     _summary_hints(rx_size, hostagg, flowcount, target, tx_pps, rep_pps,
                    fwd_pps, rtt_p50, rtt_p99, coverage, disk,
                    tx_size=tx_size, stats=stats,
-                   paths=_host_paths(tx, srv, layered))
+                   paths=_host_paths(tx, srv, layered),
+                   send_errors=send_errors)
     return 0
 
 
@@ -5072,7 +5177,7 @@ def _cpu_words(agg):
 
 def _summary_hints(rx_size, hostagg, flowcount, target, tx_pps, rep_pps,
                    fwd_pps, rtt_p50, rtt_p99, coverage=None, disk=None,
-                   tx_size=None, stats=None, paths=None):
+                   tx_size=None, stats=None, paths=None, send_errors=None):
     """Turn what the numbers say into what to do next.
 
     `stats` (from `_per_host`) and `paths` (from `_host_paths`) let a hint
@@ -5082,6 +5187,20 @@ def _summary_hints(rx_size, hostagg, flowcount, target, tx_pps, rep_pps,
     stats = stats or {}
     paths = paths or {}
     tx_size = tx_size or 0
+    if send_errors:
+        # First: they are loss no other rule can place, since the packets
+        # never left the host (MX-023).
+        worst = sorted(send_errors.items(), key=lambda kv: (-kv[1], kv[0]))
+        hints.append("%s send(s) failed on %d host(s), most on %s (%s): the "
+                     "kernel refused them before they reached the wire -- a "
+                     "full socket send buffer, or no route to the peer. A "
+                     "refused request leaves its flow short of its target; a "
+                     "refused reply counts as a lost round trip the fabric "
+                     "never saw. `mx logs` says why the first send failed, "
+                     "and what socket buffers each agent was granted; for a "
+                     "full buffer, raise `mx start --sndbuf` or lower --pps."
+                     % (fmt_count(sum(send_errors.values())), len(send_errors),
+                        worst[0][0], fmt_count(worst[0][1])))
     # A worker blocked on its disk is not reading its sockets: requests
     # queue in the receive buffer and overflow it, replies wait to be
     # drained, and the flows it feeds fall behind their target. Every one of
