@@ -66,7 +66,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from queue import Empty, Queue
 
-VERSION = "1.13.7"
+VERSION = "1.13.8"
 
 # ---------------------------------------------------------------------------
 # Wire format
@@ -176,6 +176,23 @@ def _env(name, default):
     return v if v else default
 
 
+def _port_ok(port):
+    """A UDP port an agent can listen on: 1 to 65535 (MX-021)."""
+    return 1 <= port <= 65535
+
+
+def _port_arg(text):
+    """--port: checked where it is given, not when every agent fails."""
+    try:
+        port = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("wants a port number (got %r)" % text)
+    if not _port_ok(port):
+        raise argparse.ArgumentTypeError(
+            "wants a port from 1 to 65535 (got %d)" % port)
+    return port
+
+
 def _jobs_arg(text):
     """--jobs, or MX_JOBS as its default: a whole number."""
     try:
@@ -271,6 +288,8 @@ def parse_token(tok):
             port = int(p)
         except ValueError:
             die("bad port in host token %r" % tok)
+        if not _port_ok(port):
+            die("bad port in host token %r: want 1 to 65535" % tok)
         if bare:
             name = addr
     if not name or not addr:
@@ -345,6 +364,9 @@ def load_matrix(path):
             die("%s: bad %s=%r in the config header" % (path, key, cfg[key]))
 
     port = _int("port", DEFAULT_PORT)
+    if not _port_ok(port):
+        die("%s: bad port=%d in the config header (want 1 to 65535)"
+            % (path, port))
     tx_size = check_size("tx_size", _int("tx_size", 64))
     rx_size = check_size("rx_size", _int("rx_size", 64))
     disk = cfg.get("disk", "off").strip().lower()
@@ -459,6 +481,9 @@ def fmt_pps(pps):
         return "%.3f Mpps" % (pps / 1e6)
     if pps >= 1e3:
         return "%.1f kpps" % (pps / 1e3)
+    if 0 < pps < 1:
+        # A slow flow is a rate, not "0 pps" (MX-021).
+        return "%.3g pps" % pps
     return "%.0f pps" % pps
 
 
@@ -3726,6 +3751,9 @@ def cmd_start(args, started=None):
     m = load_matrix(args.matrix)
     _check_dwell_interval(m, args.interval)
     # Refused here, before anything is copied, rather than by every agent.
+    # --streams 0 was never refused at all: it is falsy, so it never reached
+    # the agents, and they ran one stream a pair (MX-021).
+    resolve_streams(args.streams)
     resolve_disk_size(args.disk_size)
     resolve_disk_depth(args.disk_depth)
     fleet = Fleet(m, args)
@@ -6038,7 +6066,7 @@ def cmd_doctor(args):
     # startup (no privilege needed), so the only real constraint is the
     # HARD limit -- checked on the hosts, where the sockets open.
     # --streams opens that many sockets to each peer (MX-013).
-    need_fds = (len(m.hosts) - 1) * max(1, args.streams) + 64
+    need_fds = (len(m.hosts) - 1) * resolve_streams(args.streams) + 64
     #           flows x streams, + listeners/report/headroom
     # With --disk, the data file lives in --remote-dir: report the space on
     # the filesystem that will hold it (the directory itself, or the
@@ -6439,7 +6467,7 @@ def build_parser():
                    help="request size, %d-%d (default: %%(default)s)" % (HDR_SIZE, MAX_SIZE))
     g.add_argument("--rx-size", type=int, default=64, metavar="BYTES",
                    help="reply size sent back for each request (default: %(default)s)")
-    g.add_argument("--port", type=int, default=DEFAULT_PORT,
+    g.add_argument("--port", type=_port_arg, default=DEFAULT_PORT,
                    help="UDP port the agents listen on (default: %(default)s)")
     g.add_argument("--disk", choices=DISK_MODES, default="off",
                    help="put a disk at each end of the round trip: "
