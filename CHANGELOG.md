@@ -9,6 +9,26 @@ All notable changes to this project are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project uses [semantic versioning](https://semver.org/).
 
+## [1.14.2] - 2026-12-16
+
+Counts of one read in the singular, and no message says the host count
+twice (shared_tools ticket MX-025, found while writing the mx book,
+MX-009).
+
+### Fixed
+
+- **`mx gen --peers 1`** wrote "receives from exactly 1 others" into the
+  matrix header and printed "1 peers per host"; layered matrices said "3
+  layers of 1 peers" in `mx gen`, `mx check`, `mx start` and
+  `mx summarize`.
+- **A step on one host** said "on 1 hosts", and `FAILED on 1/1 hosts`.
+- **`mx reload`** said "checking 16 host(s) on 16 hosts" and "restarting
+  1 host(s) on 1 host": its steps are now "checking the agents" and
+  "restarting the agents", and the count is said once.
+- The host and flow counts in the headers of `mx check`, `mx start`,
+  `mx summarize` and `mx doctor`, and the open-file limit's error, agree
+  with their nouns too.
+
 ## [1.14.1] - 2026-12-16
 
 No stray "No such file or directory" from `mx stop`, `mx status` and the

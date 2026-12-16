@@ -66,7 +66,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from queue import Empty, Queue
 
-VERSION = "1.14.1"
+VERSION = "1.14.2"
 
 # ---------------------------------------------------------------------------
 # Wire format
@@ -526,6 +526,11 @@ def fmt_bytes_rate(bps):
     if bps >= 1e6:
         return "%.1f MB/s" % (bps / 1e6)
     return "%.0f kB/s" % (bps / 1e3)
+
+
+def plural(n, word, many=None):
+    """'1 host', '2 hosts': a count and its noun, which agree (MX-025)."""
+    return "%d %s" % (n, word if n == 1 else (many or word + "s"))
 
 
 def fmt_count(n):
@@ -2343,12 +2348,12 @@ def raise_fd_limit(nflows, extra=0):
     if soft >= need:
         return
     if hard != resource.RLIM_INFINITY and hard < need:
-        die("this run needs ~%d file descriptors (%d flows, each a socket%s) "
+        die("this run needs ~%d file descriptors (%s, each a socket%s) "
             "but the hard limit is %d, which only an administrator "
             "can raise. Either raise it (limits.conf / systemd "
             "LimitNOFILE), lower --streams, use fewer peers (`mx gen "
             "--peers K`), or split the load across more hosts."
-            % (need, nflows,
+            % (need, plural(nflows, "flow"),
                ", plus %d disk handles" % extra if extra else "", hard))
     try:
         resource.setrlimit(resource.RLIMIT_NOFILE, (need, hard))
@@ -2766,7 +2771,7 @@ class Fleet(object):
         """
         hosts = list(hosts) if hosts is not None else self.matrix.hosts
         if label:
-            log("[mx] %s on %d hosts" % (label, len(hosts)))
+            log("[mx] %s on %s" % (label, plural(len(hosts), "host")))
         with ThreadPoolExecutor(max_workers=self.jobs) as pool:
             results = list(pool.map(fn, hosts))
         width = max(len(h) for h in hosts)
@@ -2779,8 +2784,8 @@ class Fleet(object):
             for line in (text or "").splitlines() or [""]:
                 log("  %-*s  %s" % (width, host, line))
         if failed:
-            log("[mx] FAILED on %d/%d hosts: %s"
-                % (len(failed), len(hosts), " ".join(failed)))
+            log("[mx] FAILED on %d/%s: %s"
+                % (len(failed), plural(len(hosts), "host"), " ".join(failed)))
         return len(failed)
 
 
@@ -3383,7 +3388,8 @@ def cmd_gen(args):
     extra = ""
     if args.peers is not None:
         extra = ("# peers=%d seed=%d -- k-regular shuffle: every host sends to "
-                 "and receives from exactly %d others\n" % (peers, seed, peers))
+                 "and receives from exactly %s\n"
+                 % (peers, seed, plural(peers, "other")))
     if nlayers > 1:
         extra += ("# layers=%d dwell=%g%s -- disjoint-shift layers on that "
                   "one shuffle: the grid below\n"
@@ -3405,8 +3411,8 @@ def cmd_gen(args):
     log("  %d hosts, %d flows, %d bytes out -> %d bytes back"
         % (n, nflows, tx_size, rx_size))
     if edges is not None:
-        log("  shape    : k-regular shuffle, %d peers per host (seed %d -- "
-            "reuse --seed %d to replay)" % (peers, seed, seed))
+        log("  shape    : k-regular shuffle, %s per host (seed %d -- "
+            "reuse --seed %d to replay)" % (plural(peers, "peer"), seed, seed))
     if nlayers > 1:
         last = (n - 1) - peers * (nlayers - 1)
         cycle = nlayers * args.dwell
@@ -3416,12 +3422,17 @@ def cmd_gen(args):
                "at least once" if args.equal_layers and last != peers
                else "exactly once", fmt_secs(cycle)))
         if last != peers and args.equal_layers:
-            log("             every layer carries exactly %d peers per host "
+            pad = peers - last
+            log("             every layer carries exactly %s per host "
                 "(--equal-layers): the last\n"
-                "             layer's %d leftover shifts are padded with %d "
-                "repeats, so those %d pairs\n"
-                "             per host are measured twice per cycle and the "
-                "load never dips" % (peers, last, peers - last, peers - last))
+                "             layer's %s padded with %s, so %s\n"
+                "             per host measured twice per cycle and the "
+                "load never dips"
+                % (plural(peers, "peer"),
+                   plural(last, "leftover shift")
+                   + (" is" if last == 1 else " are"),
+                   plural(pad, "repeat"),
+                   "that pair is" if pad == 1 else "those %d pairs are" % pad))
         elif last != peers:
             log("             the last layer carries the remainder: %d "
                 "peer%s per host instead of %d (use\n"
@@ -3482,17 +3493,18 @@ def cmd_check(args):
         egress_pps[s] += pps
         ingress_pps[d] += pps
 
-    log("matrix %s: %d hosts, %d flows, %d bytes out -> %d bytes back, port %d"
-        % (m.path, len(m.hosts), len(m.rates), m.tx_size, m.rx_size, m.port))
+    log("matrix %s: %s, %s, %d bytes out -> %d bytes back, port %d"
+        % (m.path, plural(len(m.hosts), "host"), plural(len(m.rates), "flow"),
+           m.tx_size, m.rx_size, m.port))
     if m.layering:
         lay = m.layering
         # The grid is layer 0, so every per-host figure below is one
         # layer's load -- which is the whole point: it never gets bigger,
         # the rotation only changes WHO carries it.
-        log("  layered: %d layers of %d peers, dwell %gs -- the loads below "
+        log("  layered: %d layers of %s, dwell %gs -- the loads below "
             "are one layer's, held constant while the pairs rotate; every "
             "ordered pair is measured %s per %s cycle"
-            % (lay.layers, lay.peers, lay.dwell,
+            % (lay.layers, plural(lay.peers, "peer"), lay.dwell,
                "at least once (equal layers)" if lay.fill else "once",
                fmt_secs(lay.cycle())))
     capped = bool(args.nic_gbps or args.nic_mpps)
@@ -3935,17 +3947,19 @@ fi
         log("[mx] dry run: the commands above are what start would send; "
             "nothing was copied or started")
         return 0
-    log("[mx] running: %d hosts, %d flows, %d -> %d bytes, %s%s"
-        % (len(m.hosts), len(m.rates), m.tx_size, m.rx_size,
+    log("[mx] running: %s, %s, %d -> %d bytes, %s%s"
+        % (plural(len(m.hosts), "host"), plural(len(m.rates), "flow"),
+           m.tx_size, m.rx_size,
            "unpaced" if any(v == float("inf") for v in m.rates.values())
            else fmt_pps(sum(m.rates.values())),
            "" if m.disk == "off" else ", disk=%s" % m.disk))
     if m.layering:
         lay = m.layering
-        log("[mx] layered: %d layers of %d peers, dwell %gs -- every "
+        log("[mx] layered: %d layers of %s, dwell %gs -- every "
             "ordered pair measured once per %s cycle; keep it running at "
             "least that long for full coverage"
-            % (lay.layers, lay.peers, lay.dwell, fmt_secs(lay.cycle())))
+            % (lay.layers, plural(lay.peers, "peer"), lay.dwell,
+               fmt_secs(lay.cycle())))
     log("[mx] next: mx status      # one line per host")
     log("[mx]       mx summarize   # pps / Gbps / loss / rtt")
     log("[mx]       mx stop        # when you are done")
@@ -4071,7 +4085,7 @@ def cmd_reload(args):
         seen[host] = _parse_stamp(out)
         return (rc, "" if rc == 0 else out)
 
-    if fleet.each(probe, "checking %d host(s)" % len(m.hosts),
+    if fleet.each(probe, "checking the agents",
                   quiet=not fleet.dry_run):
         log("[mx] could not reach every host -- nothing was changed")
         return 1
@@ -4173,7 +4187,7 @@ fi
             return rc, ("%s\n%s" % (shown, out) if fleet.dry_run else out)
 
         failed = fleet.each(apply, "what a restart sends" if fleet.dry_run
-                            else "restarting %d host(s)" % len(todo),
+                            else "restarting the agents",
                             hosts=todo)
     finally:
         if tmpdir:
@@ -4891,15 +4905,16 @@ def cmd_summarize(args):
     rtt_max = max([a.peak("rtt_max_us") for a in tx.values()] or [0])
 
     log("")
-    log("mx summarize -- %s, %d hosts, %d flows, %d bytes out -> %d bytes back"
-        % (_window_words(recent, args.window), len(m.hosts), len(tx),
-           tx_size, rx_size))
+    log("mx summarize -- %s, %s, %s, %d bytes out -> %d bytes back"
+        % (_window_words(recent, args.window), plural(len(m.hosts), "host"),
+           plural(len(tx), "flow"), tx_size, rx_size))
     if _trim_note(trim):
         log("(%s)" % _trim_note(trim))
     if layered:
-        log("layered -- %d layers of %d peers rotating every %gs; rates are "
+        log("layered -- %d layers of %s rotating every %gs; rates are "
             "time averages over the window"
-            % (m.layering.layers, m.layering.peers, m.layering.dwell))
+            % (m.layering.layers, plural(m.layering.peers, "peer"),
+               m.layering.dwell))
     log("")
     log("  REQUESTS  %14s   %12s wire   %12s payload"
         % (fmt_pps(tx_pps), fmt_gbps(wire_bps(tx_pps, tx_size)), fmt_gbps(tx_bps)))
@@ -6183,8 +6198,9 @@ def cmd_doctor(args):
         found = any(os.access(os.path.join(p, tool), os.X_OK)
                     for p in os.environ.get("PATH", "").split(os.pathsep) if p)
         log("  %-11s %s" % (tool, "found" if found else "MISSING"))
-    log("  matrix      %s: %d hosts, %d flows, %d -> %d bytes, port %d"
-        % (m.path, len(m.hosts), len(m.rates), m.tx_size, m.rx_size, m.port))
+    log("  matrix      %s: %s, %s, %d -> %d bytes, port %d"
+        % (m.path, plural(len(m.hosts), "host"), plural(len(m.rates), "flow"),
+           m.tx_size, m.rx_size, m.port))
 
     # Every flow is a socket. The agent raises its own SOFT fd limit at
     # startup (no privilege needed), so the only real constraint is the
