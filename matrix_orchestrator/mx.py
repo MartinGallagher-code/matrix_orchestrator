@@ -66,7 +66,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from queue import Empty, Queue
 
-VERSION = "1.14.2"
+VERSION = "1.14.3"
 
 # ---------------------------------------------------------------------------
 # Wire format

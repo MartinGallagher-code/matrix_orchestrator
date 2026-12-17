@@ -9,6 +9,17 @@ All notable changes to this project are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project uses [semantic versioning](https://semver.org/).
 
+## [1.14.3] - 2026-12-17
+
+`CLAUDE.md` no longer links the owner's private ticket board (shared_tools
+ticket ST-049). Documentation only; `mx` is unchanged.
+
+### Changed
+
+- **The board's link is out of `CLAUDE.md`.** The board is private, and
+  only public things are linked from this repository; the line that
+  linked it now says so instead.
+
 ## [1.14.2] - 2026-12-16
 
 Counts of one read in the singular, and no message says the host count
