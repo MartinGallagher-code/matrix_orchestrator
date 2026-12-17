@@ -30,7 +30,8 @@ dated section, never an "Unreleased" heading left for later. CI fails a pull req
 whose version is not greater than its base branch's. This file's own section on the
 version says where it is written.
 
-The board: https://claude.ai/artifact/HrB3RpVpqGGQS7UZgZsMJm
+The board is private: never link it, or any `claude.ai` page, from this
+repository or anything public made from it. Link only to public things.
 
 ## Every change moves the version
 
