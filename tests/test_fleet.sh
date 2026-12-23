@@ -1323,15 +1323,26 @@ test_status_sees_an_agent_whose_pid_file_is_lost() {
 test_stop_also_stops_an_agent_its_pid_file_does_not_name() {
     # A second agent in the directory -- one a start launched while the pid
     # file was lost -- outlived stop, which went by the pid file alone.
-    setup_fleet "$(pick_port)" --pps 300 || return 1
+    local port
+    port=$(pick_port)
+    setup_fleet "$port" --pps 300 || return 1
     run_mx start --interval 2 --duration 40
     assert_status 0 "$RUN_RC" "start" || return 1
+    # On a port of its own, in the host's own copy of the matrix: an agent
+    # refuses a port that is held (MX-030).
+    sed -i.bak "s/\\b$port\\b/$((port + 100))/g" "$(host_dir 127.0.0.1)/matrix.csv"
     ( cd "$(host_dir 127.0.0.1)" && exec python3 mx.py agent --matrix matrix.csv \
         --host alpha --report stray.csv --interval 2 --duration 40 ) \
-        < /dev/null > /dev/null 2>&1 &
+        < /dev/null > "$TEST_TMPDIR/stray.log" 2>&1 &
     local stray=$!
-    sleep 1
-    running "$stray" || { echo "the stray agent did not start" >&2; run_mx stop; return 1; }
+    # Its report, not its process, says that it is past the port check.
+    local i
+    for i in $(seq 75); do
+        [ -s "$(host_dir 127.0.0.1)/stray.csv" ] && break
+        running "$stray" || break
+        sleep 0.2
+    done
+    running "$stray" || { echo "the stray agent did not start: $(cat "$TEST_TMPDIR/stray.log")" >&2; run_mx stop; return 1; }
     run_mx stop
     assert_status 0 "$RUN_RC" "stop" || { kill "$stray"; return 1; }
     if running "$stray"; then
