@@ -1734,6 +1734,158 @@ run_test test_reload_restarts_every_host_when_the_header_changes
 run_test test_reload_on_an_unchanged_matrix_touches_nothing
 run_test test_reload_keeps_the_report_across_the_restart
 run_test test_reload_reuses_the_flags_the_agent_was_started_with
+# A second matrix on the same hosts and the SAME ports, out of $B_DIR.
+same_port_matrix() {
+    B_DIR="$MX_REMOTE_DIR-b"
+    cp matrix.csv matrix-b.csv
+}
+
+test_a_second_run_on_the_same_port_is_refused() {
+    # MX-030: every worker binds with SO_REUSEPORT, so a run in another
+    # directory bound the port too, and the kernel split the packets.
+    local port pids h
+    port=$(pick_port)
+    setup_fleet "$port" --pps 300 || return 1
+    same_port_matrix
+    run_mx start --interval 2 --duration 50 --workers 2 --streams 2
+    assert_status 0 "$RUN_RC" "workers of one agent share the port" || return 1
+    pids="$(cat "$(host_dir 127.0.0.1)/agent.pid") $(cat "$(host_dir 127.0.0.2)/agent.pid")"
+    for h in 127.0.0.1 127.0.0.2; do
+        mkdir -p "$FAKE_ROOT/$h$B_DIR"; chmod 700 "$FAKE_ROOT/$h$B_DIR"
+        echo "last run" > "$FAKE_ROOT/$h$B_DIR/report.csv"
+    done
+    run_mx start --matrix matrix-b.csv --remote-dir "$B_DIR" --interval 2 --duration 50
+    assert_status 1 "$RUN_RC" "the second run is refused" || { stop_b; return 1; }
+    assert_contains "$RUN_OUT" "UDP port $port is already in use" "it names the port" || return 1
+    assert_contains "$RUN_OUT" "UDP port $((port + 1)) is already in use" || return 1
+    assert_contains "$RUN_OUT" "mx gen --port" "and how to change it" || return 1
+    assert_eq "last run" "$(cat "$FAKE_ROOT/127.0.0.1$B_DIR/report.csv")" \
+        "a refused start keeps the last report" || return 1
+    assert_no_file "$FAKE_ROOT/127.0.0.1$B_DIR/agent.pid" || return 1
+    all_running "$pids" "the first run must go on" || return 1
+    # In its own directory a second start is refused for the old reason.
+    run_mx start
+    assert_contains "$RUN_OUT" "already running -- mx stop first" || return 1
+    assert_not_contains "$RUN_OUT" "UDP port" || return 1
+    assert_not_contains "$(cat "$(host_dir 127.0.0.1)/agent.log")" "not listening" || return 1
+    run_mx stop
+}
+
+test_a_stopped_run_leaves_its_port_free() {
+    # The port check must raise no false alarm: a restart, and another run,
+    # start straight after a stop.
+    setup_fleet "$(pick_port)" --pps 300 || return 1
+    same_port_matrix
+    run_mx start --interval 2 --duration 50
+    run_mx stop
+    run_mx start --interval 2 --duration 50
+    assert_status 0 "$RUN_RC" "a restart straight after stop" || return 1
+    run_mx stop
+    run_mx start --matrix matrix-b.csv --remote-dir "$B_DIR" --interval 2 --duration 50
+    assert_status 0 "$RUN_RC" "the port is free again" || return 1
+    stop_b
+}
+
+test_start_waits_for_a_port_about_to_be_let_go() {
+    local port; port=$(pick_port)
+    setup_fleet "$port" --pps 300 || return 1
+    python3 - "$port" > held 2>&1 <<'EOF' &
+import socket, sys, time
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+s.bind(("", int(sys.argv[1])))
+print("held", flush=True)
+time.sleep(2)
+EOF
+    while [ ! -s held ]; do sleep 0.1; done
+    run_mx start --interval 2 --duration 20
+    assert_status 0 "$RUN_RC" "a holder on its way out is no refusal" || return 1
+    run_mx stop
+}
+
+test_reload_onto_a_held_port_is_refused() {
+    local port; port=$(pick_port)
+    setup_fleet "$port" --pps 300 || return 1
+    printf 'alpha=127.0.0.1:%d\nbeta=127.0.0.2:%d\n' "$((port + 10))" "$((port + 11))" > servers-b.txt
+    run_mx gen --servers servers-b.txt --pps 300 -o matrix-b.csv
+    B_DIR="$MX_REMOTE_DIR-b"
+    run_mx start --interval 2 --duration 50
+    run_mx start --matrix matrix-b.csv --remote-dir "$B_DIR" --interval 2 --duration 50
+    assert_status 0 "$RUN_RC" "each run on its own ports" || return 1
+    cp matrix.csv matrix-b.csv
+    run_mx reload --matrix matrix-b.csv --remote-dir "$B_DIR"
+    assert_status 1 "$RUN_RC" || return 1
+    assert_contains "$RUN_OUT" "UDP port $port is already in use" || return 1
+    assert_contains "$RUN_OUT" "not restarted (was stopped)" || return 1
+    run_mx stop
+    # The edit was not lost: with the port free, reload starts the hosts.
+    run_mx reload --matrix matrix-b.csv --remote-dir "$B_DIR"
+    assert_status 0 "$RUN_RC" || return 1
+    stop_b
+}
+
+test_an_agent_started_by_hand_refuses_a_held_port() {
+    local port; port=$(pick_port)
+    setup_fleet "$port" --pps 300 || return 1
+    run_mx start --interval 2 --duration 30
+    assert_status 0 "$RUN_RC" || return 1
+    run_mx agent --matrix matrix.csv --host alpha --duration 3
+    assert_status 4 "$RUN_RC" || return 1
+    assert_contains "$RUN_OUT" "UDP port $port is already in use" || return 1
+    run_mx stop
+}
+
+# MX-031: stamped with the local file, an edit that was never sent looked
+# applied, and reload left the agents on the old matrix.
+test_start_no_deploy_stamps_the_matrix_on_the_host() {
+    setup_fleet "$(pick_port)" --pps 300 || return 1
+    run_mx start --interval 2 --duration 50
+    run_mx stop
+    run_mx start --no-deploy --interval 2 --duration 50
+    assert_status 0 "$RUN_RC" || return 1
+    run_mx reload
+    assert_contains "$RUN_OUT" "nothing to restart" "the host has this matrix" || return 1
+    run_mx stop
+}
+
+test_an_edit_no_deploy_did_not_send_is_left_for_reload() {
+    setup_fleet "$(pick_port)" --pps 300 || return 1
+    # Deployed, and refused by hosts with no such python: nothing to stop.
+    run_mx start --python no-such-python
+    assert_status 1 "$RUN_RC" || return 1
+    sed 's/tx_size=64/tx_size=128/' matrix.csv > m.new && mv m.new matrix.csv
+    run_mx start --no-deploy --interval 2 --duration 50
+    assert_status 0 "$RUN_RC" || return 1
+    run_mx reload
+    assert_status 0 "$RUN_RC" || return 1
+    assert_contains "$RUN_OUT" "matrix changed for 2 host" "the edit is still to send" || return 1
+    assert_contains "$(cat "$(host_dir 127.0.0.1)/matrix.csv")" "tx_size=128" || return 1
+    run_mx stop
+}
+
+test_start_no_deploy_on_a_bare_host_says_so() {
+    setup_fleet "$(pick_port)" --pps 300 || return 1
+    mkdir -p "$(host_dir 127.0.0.1)" "$(host_dir 127.0.0.2)"
+    chmod 700 "$(host_dir 127.0.0.1)" "$(host_dir 127.0.0.2)"
+    run_mx start --no-deploy
+    assert_status 1 "$RUN_RC" || return 1
+    assert_contains "$RUN_OUT" "died on startup" || return 1
+    assert_not_contains "$RUN_OUT" "Traceback" || return 1
+}
+
+test_a_dry_run_clean_does_not_claim_to_have_cleaned() {
+    setup_fleet "$(pick_port)" --pps 300 || return 1
+    plant_mx_files "$(host_dir 127.0.0.1)"
+    run_mx clean --dry-run
+    assert_status 0 "$RUN_RC" || return 1
+    assert_not_contains "$RUN_OUT" "nothing of mx remains" || return 1
+    assert_contains "$RUN_OUT" "nothing was stopped or deleted" || return 1
+    assert_file_exists "$(host_dir 127.0.0.1)/matrix.csv" || return 1
+    run_mx doctor --dry-run
+    assert_not_contains "$RUN_OUT" "looks ready" "nor doctor to have checked" || return 1
+    assert_contains "$RUN_OUT" "no host was checked" || return 1
+}
+
 run_test test_start_deploys_agent_and_matrix
 run_test test_start_returns_instead_of_hanging_on_the_agent
 run_test test_status_shows_running_then_not_running
@@ -1795,4 +1947,13 @@ run_test test_mx_py_swapped_after_deploy_is_not_run
 run_test test_the_shared_remote_dir_opt_out_lifts_the_group_check_only
 run_test test_clean_removes_a_staging_dir_a_cut_short_deploy_left
 run_test test_an_agent_that_exits_mid_scan_leaves_no_error
+run_test test_a_second_run_on_the_same_port_is_refused
+run_test test_a_stopped_run_leaves_its_port_free
+run_test test_start_waits_for_a_port_about_to_be_let_go
+run_test test_reload_onto_a_held_port_is_refused
+run_test test_an_agent_started_by_hand_refuses_a_held_port
+run_test test_start_no_deploy_stamps_the_matrix_on_the_host
+run_test test_an_edit_no_deploy_did_not_send_is_left_for_reload
+run_test test_start_no_deploy_on_a_bare_host_says_so
+run_test test_a_dry_run_clean_does_not_claim_to_have_cleaned
 report_tests

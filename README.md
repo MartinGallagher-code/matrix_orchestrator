@@ -271,8 +271,8 @@ Edit it by hand for anything non-uniform:
 - add or change **`disk=replies`** (or `requests`, `both`) on that same
   line to put the disks in the loop — see [Disks in the loop](#disks-in-the-loop---disk).
 
-Then `mx start` again — or `mx reload` if the fleet is already running
-and you want to keep it that way. Host tokens are `name[=addr[:port]]`,
+Then `mx start` — or `mx reload` if the fleet is already running, since
+`start` refuses a running host (`mx stop` first also works). Host tokens are `name[=addr[:port]]`,
 so a bare list of IPs works, and `hostA=10.0.0.10:5399` works when the
 name, the address and the port all differ. A name is also the name of the
 host's files (`logs/<name>.log`, `reports/<name>.csv`), so it cannot
@@ -413,7 +413,9 @@ spare.
 `mx summarize --grid g` also writes `pps_grid.csv`, `delivered_grid.csv`,
 `loss_grid.csv` and `rtt_p99_grid.csv` — N×N grids in the matrix's own
 shape. A dark row is a sick sender, a dark column a sick receiver, a dark
-block a congested pair of leaves.
+block a congested pair of leaves. On a layered run the delivered and loss
+grids compare totals, as WORST FLOWS does: replies that land after a layer
+switch count for the pair that asked for them.
 
 ---
 
@@ -749,11 +751,23 @@ fails the copy with `ambiguous target`, and `$(...)` runs there. On such a
 controller, keep `--remote-dir` to plain characters.
 
 Two matrices can run on the same hosts at once from different
-`--remote-dir`s (and ports). `stop`, `clean` and `doctor` touch only the
+`--remote-dir`s, each on a port of its own (`mx gen --port`). `stop`, `clean` and `doctor` touch only the
 agent of their own `--remote-dir`: by its `agent.pid`, or with that lost,
 by the agent's working directory in `/proc`. On a host with no `/proc` a
 lost pid file cannot be told apart from the other matrix's agent, so
 `stop` and `clean` kill nothing and say to kill it by hand.
+
+**One run per port.** An agent's workers share its UDP port, and the kernel
+would share it as readily with a second run's, splitting the packets
+between the two so that both report wrong figures. So `start` asks each
+host whether the port is free, waits up to 3 seconds for a holder that is
+on its way out, and otherwise refuses that host, leaving its last report
+and log alone: `UDP port 5300 is already in use on this host`. It does not
+matter whose the port is, another run's or another program's. Stop the
+other one, or change the port: `mx gen --port N`, or `port=` in the
+matrix's header. `reload` asks the same before it launches, and an agent
+started by hand refuses too. Runs pinned with `--bind` to different
+addresses of one host can use the same port.
 
 **One agent per `--remote-dir`.** With its `agent.pid` lost, an agent still
 running there is still seen: `start` refuses (`already running, though
@@ -826,7 +840,7 @@ see *Leaving no trace*. `MX_SSH` and `MX_SCP` name the ssh and scp
 commands mx runs, for a wrapper around them; `mx help` lists every
 variable. `--dry-run` prints the ssh and scp commands
 instead of running them, host by host, and changes nothing: `mx start`,
-`mx run` and `mx reload` end by saying so, and `mx run` does not wait out
+`mx run`, `mx reload` and `mx clean` end by saying so, and `mx run` does not wait out
 the run. `mx help` prints every switch of every command
 on one page.
 
@@ -955,7 +969,7 @@ One sample per host per overlay, reduced over `--window` seconds:
 | `mx_line_util` | egress against the NIC's line rate, % (with `--nic-gbps`) |
 | `mx_loss` | round-trip loss, % |
 | `mx_forward_loss` `mx_return_loss` | the same loss split by leg: what never arrived, and what arrived but never came back |
-| `mx_achieved` | delivered rate against the matrix's target, % |
+| `mx_achieved` | the rate this host sent against the matrix's target, %: requests sent, not delivered |
 | `mx_coverage` | layered runs: the share of its peers this host has measured so far |
 | `mx_rtt_avg` | mean latency over this host's flows, µs |
 | `mx_rtt_p50` `mx_rtt_p99` `mx_rtt_max` | latency, worst peer, µs |
@@ -1065,6 +1079,12 @@ of a percent in either direction.
 | `--nic-gbps GBPS` | add `mx_line_util` and pin the throughput overlays to the NIC's rate rather than to whatever this run produced |
 | `--test-prefix` | rename the overlays (default `mx_`), so mx's numbers cannot collide with another tool's in the same file |
 | `--no-collect` | export what is already in `reports/`, without ssh'ing to the fleet |
+
+`mx export` collects the reports first. As with `mx summarize`, if that
+fails on any host it exports nothing and exits 1, since the files in
+`reports/` may be an earlier run's; the results file is not touched. To
+export without a host that is down, or to mark it `NO-DATA`, remove its old
+`reports/<name>.csv`, `mx collect`, then `mx export --no-collect`.
 
 ---
 

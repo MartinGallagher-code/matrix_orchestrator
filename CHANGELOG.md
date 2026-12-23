@@ -9,6 +9,48 @@ All notable changes to this project are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project uses [semantic versioning](https://semver.org/).
 
+## [1.14.4] - 2026-12-23
+
+Two runs can no longer share a UDP port unnoticed, a layered run's grids no
+longer show loss that did not happen, and five things `mx` said or assumed
+wrongly are corrected (shared_tools tickets MX-029, MX-030 and MX-031).
+
+### Fixed
+
+- **`loss_grid.csv` and `delivered_grid.csv` on a layered run** compare
+  totals, as WORST FLOWS does. The replies and requests that land after a
+  layer switch have a row of their own with nothing sent against them, and
+  a mean over the rows counted that as loss: three full intervals and one
+  such row, with every request answered, read as 25%. The grids of a run
+  that is not layered are unchanged (MX-029).
+- **A second run on a UDP port already in use is refused.** Every worker
+  binds with `SO_REUSEPORT`, so a run in another directory bound the same
+  port without a word, the kernel split the packets between the two, and
+  both reported wrong figures. `mx start` now asks each host first, waits up
+  to 3 seconds for a holder on its way out, and then refuses that host,
+  naming the port and how to change it; its last report and log are kept.
+  `mx reload` asks before it launches, and an agent started by hand refuses
+  too. A port held by another program is refused as well: the agent used to
+  start there without listening. The workers of one agent share the port
+  as before (MX-030).
+- **`mx export` stops when collecting fails**, as `mx summarize` does: it
+  exports nothing and exits 1, where it exported whatever older report was
+  in `reports/` and exited 0. `--no-collect` exports the files as they are
+  (MX-031).
+- **`mx start --no-deploy` stamps the matrix on the host**, which is the one
+  its agent loads, not the local file. An edit that was never sent looked
+  applied to the next `mx reload`, which left the agents on the old matrix
+  (MX-031).
+- **`mx clean --dry-run`** no longer ends with "nothing of mx remains on the
+  fleet", nor `mx doctor --dry-run` with "fleet looks ready": each says that
+  nothing was done (MX-031).
+- **`mx --help` and `mx hints`** say to apply an edited matrix with
+  `mx reload` on a running fleet and `mx start` on a stopped one. They said
+  to re-run `mx start`, which a running host refuses (MX-031).
+- **`mx_achieved` is described as what it is**, the rate sent against the
+  target. The README called it the delivered rate; the number is unchanged
+  (MX-031).
+
 ## [1.14.3] - 2026-12-17
 
 `CLAUDE.md` no longer links the owner's private ticket board (shared_tools

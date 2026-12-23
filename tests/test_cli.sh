@@ -185,7 +185,7 @@ test_full_help_lists_every_switch_of_every_command() {
                 --top-hosts --grid --no-collect --for --keep --yes --host \
                 --report --append --json --raw --peers --names \
                 --target-prefix --test-prefix --run --disk --disk-size \
-                --disk-file --prepare-disk --disk-depth; do
+                --disk-file --prepare-disk --disk-depth --check-port; do
         assert_contains "$RUN_OUT" "$flag" "mx help must document $flag" || return 1
     done
     # Every command appears as a usage line.
@@ -212,6 +212,21 @@ test_version_is_bumped_and_consistent_everywhere() {
         "CHANGELOG.md must have an entry for $v" || return 1
 }
 
+test_help_and_hints_say_reload_applies_an_edit_to_a_running_fleet() {
+    # MX-031: both said to re-run `mx start`, which a running host refuses.
+    local c
+    for c in --help hints; do
+        run_mx "$c"
+        assert_status 0 "$RUN_RC" || return 1
+        assert_contains "$RUN_OUT" "mx reload" "mx $c" || return 1
+        if printf '%s\n' "$RUN_OUT" | grep -i "re-run .mx start"; then
+            echo "mx $c still says to re-run mx start" >&2; return 1
+        fi
+    done
+    run_mx start --help
+    assert_contains "$RUN_OUT" "mx reload" "start says what to use instead" || return 1
+}
+
 run_test test_version_is_bumped_and_consistent_everywhere
 run_test test_full_help_lists_every_switch_of_every_command
 run_test test_full_help_lists_every_environment_variable
@@ -228,4 +243,5 @@ run_test test_hints_from_a_bandwidth_goal
 run_test test_env_vars_supply_defaults
 run_test test_gen_to_stdout
 run_test test_summarize_without_reports_explains_itself
+run_test test_help_and_hints_say_reload_applies_an_edit_to_a_running_fleet
 report_tests
