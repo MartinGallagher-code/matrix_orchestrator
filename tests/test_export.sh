@@ -557,6 +557,90 @@ test_summarize_stops_when_collecting_fails() {
     assert_contains "$RUN_OUT" "REQUESTS" || return 1
 }
 
+test_export_stops_when_collecting_fails() {
+    # As summarize: no host has a report to give, so the old files in rep/
+    # are not exported as though they were this run's (MX-031).
+    install_fake_ssh
+    write_matrix alpha beta || return 1
+    write_reports
+    echo "before" > results.tsv
+    run_mx export --reports rep --window 0 -o results.tsv
+    assert_status 1 "$RUN_RC" "a failed collect fails the export" || return 1
+    assert_contains "$RUN_OUT" "collecting failed" || return 1
+    assert_contains "$RUN_OUT" "--no-collect" "it says how to export anyway" || return 1
+    assert_eq "before" "$(cat results.tsv)" "the results file is not touched" || return 1
+    run_mx export --no-collect --reports rep --window 0 -o results.tsv
+    assert_status 0 "$RUN_RC" "--no-collect exports the files as they are" || return 1
+    assert_contains "$(cat results.tsv)" "mx_pps" || return 1
+}
+
+# cell GRID SRC DST -- one cell of a grid CSV.
+cell() {
+    python3 - "$1" "$2" "$3" <<'EOF'
+import csv, sys
+rows = list(csv.reader(open(sys.argv[1], newline="")))
+col = rows[0].index(sys.argv[3])
+print([r for r in rows if r[0] == sys.argv[2]][0][col])
+EOF
+}
+
+# A layered pair: three intervals sent at 1000 pps, then one that holds only
+# what was in flight at the layer switch. Nothing alpha asks beta is lost;
+# beta -> alpha loses one request in ten on the way out.
+write_layered_reports() {
+    mkdir -p rep
+    local h peer in1 in4 out1 out4 t
+    for h in alpha beta; do
+        # in*: requests arriving here; out*: replies to its own.
+        if [ "$h" = alpha ]; then
+            peer=beta; in1=880.0 in4=60.0 out1=980.0 out4=60.0
+        else
+            peer=alpha; in1=980.0 in4=60.0 out1=880.0 out4=60.0
+        fi
+        {
+            echo "$REPORT_HEAD"
+            for t in 1000 1002 1004; do
+                echo "$t,$h,tx,$peer,64,64,1000.0,1000.0,0.5,$out1,0.5,,100,90,400,900,,,,,0"
+                echo "$t,$h,rx,$peer,64,64,,$in1,0.5,$in1,0.5,,,,,,,,,,"
+                echo "$t,$h,host,*,64,64,1000.0,1000.0,0.5,$out1,0.5,,,90,400,,10.0,20.0,30.0,1,0"
+            done
+            echo "1006,$h,tx,$peer,64,64,,,,$out4,0.0,,100,90,400,900,,,,,0"
+            echo "1006,$h,rx,$peer,64,64,,$in4,0.0,$in4,0.0,,,,,,,,,,"
+            echo "1006,$h,host,*,64,64,0.0,0.0,0.0,$out4,0.0,,,90,400,,10.0,20.0,30.0,1,1"
+        } > "rep/$h.csv"
+    done
+}
+
+test_layered_grids_agree_with_worst_flows() {
+    # MX-029: the replies after a switch come in a row with nothing sent,
+    # so a mean over the rows invented loss, and halved what was delivered.
+    write_matrix alpha beta gamma
+    run_mx gen --servers servers.txt --pps 1000 --peers 1 --dwell 6
+    write_layered_reports
+    run_mx summarize --no-collect --reports rep --window 0 --grid g
+    assert_status 0 "$RUN_RC" || return 1
+    assert_eq "0.0" "$(cell g/loss_grid.csv alpha beta)" \
+        "a flow with drain rows and no loss" || return 1
+    assert_eq "1000.0" "$(cell g/delivered_grid.csv alpha beta)" \
+        "every request sent was delivered" || return 1
+    assert_eq "10.0" "$(cell g/loss_grid.csv beta alpha)" "real loss stays" || return 1
+    assert_eq "900.0" "$(cell g/delivered_grid.csv beta alpha)" || return 1
+    assert_contains "$RUN_OUT" "beta -> alpha: 1.0 kpps sent, 900 pps back (90.0%)  forward 90.0%" \
+        "and WORST FLOWS says the same" || return 1
+    assert_not_contains "$RUN_OUT" "alpha -> beta:" || return 1
+}
+
+test_full_mesh_grids_are_means_as_before() {
+    write_matrix alpha beta
+    write_reports
+    run_mx summarize --no-collect --reports rep --window 0 --grid g
+    assert_status 0 "$RUN_RC" || return 1
+    assert_eq "5.0" "$(cell g/loss_grid.csv alpha beta)" || return 1
+    assert_eq "1950.0" "$(cell g/delivered_grid.csv alpha beta)" || return 1
+    assert_eq "0.0" "$(cell g/loss_grid.csv beta alpha)" || return 1
+    assert_eq "1000.0" "$(cell g/delivered_grid.csv beta alpha)" || return 1
+}
+
 run_test test_export_declares_and_files_every_host_overlay
 run_test test_export_computes_what_summarize_prints
 run_test test_export_does_not_average_a_blank_cell_as_zero
@@ -589,4 +673,7 @@ run_test test_summarize_leaves_out_a_report_for_a_host_not_in_the_matrix
 run_test test_export_with_a_matrix_leaves_out_a_host_not_in_it
 run_test test_summarize_stops_when_collecting_fails
 run_test test_the_summary_header_gives_the_span_it_summarised
+run_test test_export_stops_when_collecting_fails
+run_test test_layered_grids_agree_with_worst_flows
+run_test test_full_mesh_grids_are_means_as_before
 report_tests

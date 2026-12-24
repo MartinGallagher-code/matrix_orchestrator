@@ -20,8 +20,8 @@ X" into the command that gets you X.
 
 Everything the traffic needs lives in matrix.csv -- the host list, the
 per-pair packet rates, the packet sizes and the port -- so no other
-command needs those flags again. Edit the file and re-run `mx start` to
-change the shape of a run.
+command needs those flags again. To change the shape of a run, edit the
+file, then `mx reload` if the fleet is running, `mx start` if it is stopped.
 
 The matrix is a grid CSV. Header row and first column carry host tokens
 of the form  name[=addr[:port]]  (a bare IP works too). Cells are target
@@ -45,6 +45,7 @@ Python 3.6+, standard library only, on the orchestrator and on every host.
 import argparse
 import collections
 import csv
+import errno
 import hashlib
 import json
 import mmap
@@ -66,7 +67,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from queue import Empty, Queue
 
-VERSION = "1.14.3"
+VERSION = "1.14.4"
 
 # ---------------------------------------------------------------------------
 # Wire format
@@ -640,6 +641,45 @@ def check_bind_matches_matrix(matrix, me, bind_ip, iface):
             "host's %s address), rebuild servers.txt from the %s-side "
             "addresses, or drop --bind." % (bind_ip, iface, me, resolved,
                                             iface, iface))
+
+
+PORT_HELD = 4          # what `agent --check-port` exits with: port taken
+PORT_WAIT = 3.0        # seconds it gives a holder on its way out to let go
+
+
+def _port_held(bind_ip, port, wait=0.0):
+    """Is this UDP port in use here, still, after `wait` seconds?
+
+    Asked of the kernel, by binding the address the workers will bind but
+    without SO_REUSEPORT: that fails while any socket holds the port, a
+    shared one included, whoever owns it. The workers' own bind cannot
+    tell: with SO_REUSEPORT it succeeds beside another run's (MX-030). The
+    wait is for a holder that is on its way out. Any other error is not
+    this question's, and is left for the workers to report."""
+    deadline = time.monotonic() + wait
+    while True:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.bind((bind_ip, port))
+            return False
+        except OSError as exc:
+            if exc.errno != errno.EADDRINUSE:
+                return False
+        finally:
+            s.close()
+        if time.monotonic() >= deadline:
+            return True
+        time.sleep(0.2)
+
+
+def _refuse_held_port(bind_ip, port, wait=0.0):
+    if _port_held(bind_ip, port, wait):
+        die("UDP port %d is already in use on this host, by another mx run "
+            "or another program. Two runs on one port split each other's "
+            "packets, and both report wrong figures. Stop the other one, or "
+            "give this run its own port: `mx gen --port N`, or in the "
+            "matrix, port= in the header (or :port after this host's "
+            "address)" % port, code=PORT_HELD)
 
 
 def resolve_bind(spec):
@@ -2434,11 +2474,19 @@ def cmd_agent(args):
     matrix = load_matrix(args.matrix)
     me = resolve_self(matrix, args.host)
 
+    if args.check_port:
+        # `mx start` and `mx reload` ask this just before they launch.
+        _refuse_held_port(resolve_bind(args.bind)[1] if args.bind else "",
+                          matrix.ports[me], PORT_WAIT)
+        return 0
+
     bind_ip = ""
     if args.bind:
         iface, bind_ip = resolve_bind(args.bind)
         log("bind: %r -> %s (%s)" % (args.bind, bind_ip, iface))
         check_bind_matches_matrix(matrix, me, bind_ip, iface)
+    # Before any worker binds it: from then on the port is this agent's.
+    _refuse_held_port(bind_ip, matrix.ports[me])
 
     peers = matrix.peers_of(me)
     streams = resolve_streams(args.streams)
@@ -3185,6 +3233,25 @@ def _launch_cmd(fleet, host, flags):
                " ".join(shlex.quote(f) for f in flags), LOG_NAME))
 
 
+def _port_check(fleet, host, flags, refused):
+    """Shell that refuses to launch while the agent's port is held here, by
+    another run's agent or anything else (MX-030). `refused` is the shell to
+    run then, after the reason is printed.
+
+    Its own step, before the launch: an agent that found it only for itself
+    would, with a big matrix to load, still look started. Only PORT_HELD
+    refuses. Anything else -- an older mx.py under --no-deploy, which has no
+    --check-port, or a matrix it cannot read -- is the launch's to report."""
+    bind = _flag_value(flags, "--bind", "")
+    return ("mx_out=$(%s %s agent --check-port --matrix %s --host %s%s 2>&1)\n"
+            "if [ $? -eq %d ]; then echo \"$mx_out\"; %s; fi\n"
+            % (shlex.quote(fleet.python),
+               shlex.quote(os.path.basename(_agent_source())), MATRIX_NAME,
+               shlex.quote(host),
+               " --bind %s" % shlex.quote(bind) if bind else "",
+               PORT_HELD, refused))
+
+
 # ---------------------------------------------------------------------------
 # Commands
 # ---------------------------------------------------------------------------
@@ -3719,6 +3786,43 @@ def host_fingerprint(m, host):
     return hashlib.sha256("\n".join(terms).encode("utf-8")).hexdigest()[:16]
 
 
+class _HostMatrices(object):
+    """Fingerprints of the matrices the hosts hold, for a start that sends
+    none. Each host's copy is fetched; equal copies are read only once."""
+
+    def __init__(self, fleet):
+        self.fleet = fleet
+        self.dir = tempfile.mkdtemp(prefix="mx-")
+        self.lock = threading.Lock()
+        self.loaded = {}                # digest of the file -> Matrix or None
+
+    def fingerprint(self, host):
+        """(fingerprint, what a --dry-run shows). The fingerprint is None
+        when the host's matrix cannot be had or read: the agent then starts
+        with no stamp, which reload reports, rather than with a wrong one."""
+        path = os.path.join(self.dir, "%s.csv" % host)
+        rc, out = self.fleet.pull(host, MATRIX_NAME, path)
+        if self.fleet.dry_run:
+            return host_fingerprint(self.fleet.matrix, host), out
+        if rc != 0 or not os.path.isfile(path):
+            return None, ""
+        with open(path, "rb") as f:
+            digest = hashlib.sha256(f.read()).hexdigest()
+        with self.lock:
+            if digest not in self.loaded:
+                try:
+                    self.loaded[digest] = load_matrix(path)
+                except (SystemExit, ValueError):    # unreadable: it said why
+                    self.loaded[digest] = None
+            m = self.loaded[digest]
+        if m is None or host not in m.index:
+            return None, ""
+        return host_fingerprint(m, host), ""
+
+    def close(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+
 def _stamp_write(fp, flags):
     """Shell that records what this agent was started with. `mx reload` reads
     it back to tell a changed host from an untouched one -- and to restart the
@@ -3901,7 +4005,16 @@ def cmd_start(args, started=None):
         log("[mx] no agent was started: every host needs its data file first")
         return 1
 
+    # With --no-deploy the agents load the matrix each host already has, so
+    # that is the one stamped: stamped with the local file, an edit never
+    # sent looked applied to the next reload (MX-031).
+    theirs = _HostMatrices(fleet) if args.no_deploy else None
+
     def start(host):
+        if host in refused:
+            return 1, refused[host]
+        fp, shown = (theirs.fingerprint(host) if theirs
+                     else (host_fingerprint(staged, host), ""))
         # Running already is told by the pid file and, with that lost, by
         # the agents running out of this directory: the pid file alone let
         # a second start launch a second agent beside the first (MX-007).
@@ -3914,7 +4027,7 @@ cd "$d" 2>/dev/null || {{ echo 'not deployed (drop --no-deploy)'; exit 1; }}
 r=$(pwd -P)
 _mx_lock
 _mx_running "$r" && exit 1
-rm -f {log} {report} {pid} {stampfile}
+{portcheck}rm -f {log} {report} {pid} {stampfile}
 {cmd}
 agent_pid=$!
 echo "$agent_pid" > {pid}
@@ -3930,16 +4043,22 @@ else
 fi
 """.format(d=shlex.quote(fleet.dir), pid=PID_NAME, log=LOG_NAME,
            report=REPORT_NAME, cmd=_launch_cmd(fleet, host, flags),
+           portcheck=_port_check(fleet, host, flags, "exit 1"),
            stampfile=STAMP_NAME,
-           stamp=_stamp_write(host_fingerprint(staged, host), flags))
-        if host in refused:
-            return 1, refused[host]
+           stamp=_stamp_write(fp, flags) if fp else ":")
         rc, out = fleet.sh(host, script)
+        if fleet.dry_run and shown:
+            out = "%s\n%s" % (shown, out)
         if rc == 0 and started is not None:
             started.append(host)
         return rc, out
 
-    failed = fleet.each(start, "starting agents", quiet=not fleet.dry_run)
+    try:
+        failed = fleet.each(start, "starting agents",
+                            quiet=not fleet.dry_run)
+    finally:
+        if theirs:
+            theirs.close()
     if failed:
         log("[mx] some hosts did not start; `mx logs` will tell you why")
         return 1
@@ -4168,7 +4287,7 @@ def cmd_reload(args):
             # reporter appends, so the history either side of the edit stays
             # in one file for `summarize --window` to scope.
             script = _dir_guard(fleet) + _stop_pid_block(fleet.dir) + """
-{cmd}
+{portcheck}{cmd}
 agent_pid=$!
 echo "$agent_pid" > {pid}
 sleep 0.5
@@ -4182,6 +4301,9 @@ else
     exit 1
 fi
 """.format(pid=PID_NAME, log=LOG_NAME, cmd=cmd,
+           portcheck=_port_check(fleet, host, flags,
+                                 "echo \"not restarted (was $status)\"; "
+                                 "exit 1"),
            stamp=_stamp_write(host_fingerprint(staged, host), flags))
             rc, out = fleet.sh(host, script)
             return rc, ("%s\n%s" % (shown, out) if fleet.dry_run else out)
@@ -4399,6 +4521,10 @@ def cmd_clean(args):
     failed = fleet.each(lambda h: fleet.sh(h, script), "removing mx's files")
     if failed:
         return 1
+    if fleet.dry_run:
+        log("[mx] dry run: the commands above are what clean would send; "
+            "nothing was stopped or deleted")
+        return 0
     log("[mx] nothing of mx remains on the fleet "
         "(no packages, no sysctls, no unit files -- there never were any)")
     return 0
@@ -5145,13 +5271,34 @@ def cmd_summarize(args):
 def _write_grids(gdir, m, tx, srv):
     os.makedirs(gdir, exist_ok=True)
     hosts = m.hosts
+    layered = m.layering is not None
+
+    # In a layered run a pair's replies and arrivals run on into the
+    # interval after its last send, in rows with nothing sent against them.
+    # So the two sides are compared by their totals, as WORST FLOWS does:
+    # their per-row means are over different numbers of rows, which read as
+    # loss that never happened (MX-029).
+    def delivered(s, d):
+        a, b = tx.get((s, d)), srv.get((d, s))
+        if b is None:
+            return None
+        total = a.sums.get("pps", 0.0) if a else 0.0
+        if layered and total:
+            return a.mean("pps") * b.sums.get("pps", 0.0) / total
+        return b.mean("pps")
+
+    def loss(s, d):
+        a = tx.get((s, d))
+        if a is None or not a.mean("pps"):
+            return None
+        if layered:
+            return _loss_of(a.sums.get("rep_pps", 0.0), a.sums["pps"])
+        return _loss_of(a.mean("rep_pps"), a.mean("pps"))
+
     grids = {
         "pps_grid.csv": lambda s, d: tx[(s, d)].mean("pps") if (s, d) in tx else None,
-        "delivered_grid.csv": lambda s, d: (srv[(d, s)].mean("pps")
-                                            if (d, s) in srv else None),
-        "loss_grid.csv": lambda s, d: (max(0.0, 100.0 - pct(tx[(s, d)].mean("rep_pps"),
-                                                            tx[(s, d)].mean("pps")))
-                                       if (s, d) in tx and tx[(s, d)].mean("pps") else None),
+        "delivered_grid.csv": delivered,
+        "loss_grid.csv": loss,
         "rtt_p99_grid.csv": lambda s, d: (tx[(s, d)].mean("rtt_p99_us")
                                           if (s, d) in tx else None),
     }
@@ -5565,7 +5712,7 @@ EXPORT_HOST_TESTS = [
     ("return_loss", 'unit=% higher=bad decimals=2 short=RET label="Replies lost on the way back"'),
     # Diverging around 100% for the same reason as rel_median: on target is
     # the midpoint, not the top of a ramp.
-    ("achieved", 'unit=% higher=good palette=rdbu min=0 max=200 agg=median decimals=0 short=ACHV label="Rate achieved vs target"'),
+    ("achieved", 'unit=% higher=good palette=rdbu min=0 max=200 agg=median decimals=0 short=ACHV label="Rate sent vs target"'),
     # agg=min: a rack has come round only when its slowest host has.
     ("coverage", 'unit=% higher=good min=0 max=100 agg=min decimals=0 short=COV label="Peers measured so far"'),
     ("rtt_avg", 'unit=us higher=bad decimals=0 short=AVG label="RTT mean over this host\'s flows"'),
@@ -5838,9 +5985,16 @@ def cmd_export(args):
         if stdout:
             sys.stdout = sys.stderr
         try:
-            cmd_collect(args)
+            uncollected = cmd_collect(args)
         finally:
             sys.stdout = saved
+        # As summarize: a host that gave no report would be exported from
+        # whatever its file here held before (MX-012, MX-031).
+        if uncollected:
+            die("collecting failed, so the reports in %s/ may not be this "
+                "run's -- nothing exported. Fix the hosts above, or `mx "
+                "export --no-collect` to export the files as they are"
+                % args.reports, code=1)
 
     paths = _report_paths(args.reports, m)
     if not paths:
@@ -6278,6 +6432,9 @@ esac
             "where --remote-dir is; and a --remote-dir marked REFUSED must "
             "be the ssh user's own." % (fleet.python, need_fds))
         return 1
+    if fleet.dry_run:
+        log("[mx] dry run: no host was checked")
+        return 0
     if need_fds > 512:
         log("[mx] every peer is one socket (~%d per agent here, more with "
             "--streams). The agent raises its own soft fd limit, so only a "
@@ -6358,7 +6515,8 @@ mx hints -- what you want, and the command that gets it
     mx gen ... then edit matrix.csv by hand.
       It is a plain grid: rows send, columns receive, cells are
       packets/sec. Blank a cell to remove that flow, write `max` to let
-      that one pair run unpaced. Re-run `mx start` to apply.
+      that one pair run unpaced. Then `mx start`, or `mx reload` if the
+      fleet is already running: start refuses a running host.
 
   PIN THE TRAFFIC TO ONE NIC
     mx start --bind eth1          (or --bind 192.168.50.)
@@ -6534,7 +6692,8 @@ def _add_run_flags(p):
                         "a fast local disk 1 is the most efficient "
                         "(default: %(default)s)")
     p.add_argument("--no-deploy", action="store_true",
-                   help="do not copy the agent/matrix, just start what is there")
+                   help="do not copy the agent/matrix, just start what is "
+                        "there: an edit to the local matrix is not applied")
 
 
 def _add_report_flags(p):
@@ -6640,17 +6799,29 @@ def build_parser():
     h.add_argument("--rx-size", type=int, default=64,
                    help="reply size the sizing assumes (default: %(default)s)")
 
-    s = sub.add_parser("start", help="deploy the agent and start it everywhere")
+    s = sub.add_parser("start", help="deploy the agent and start it everywhere",
+                       description="Deploy the agent and the matrix, and "
+                       "start an agent on every host. A host whose agent is "
+                       "already running is refused and left as it is: to "
+                       "apply an edited matrix there, `mx reload`, or `mx "
+                       "stop` and then start. A host where another run or "
+                       "program already uses the matrix's UDP port is "
+                       "refused too.")
     _add_fleet_flags(s)
     _add_run_flags(s)
 
     rl = sub.add_parser("reload",
                         help="push an edited matrix, restart only the hosts "
-                             "whose own configuration changed")
+                             "whose own configuration changed",
+                        description="Apply an edited matrix to a running "
+                        "fleet: push it to the hosts whose own configuration "
+                        "changed and restart those, with the flags they were "
+                        "started with. The other hosts are left running, and "
+                        "a host whose agent has stopped is started again.")
     _add_fleet_flags(rl)
     rl.add_argument("--bind", default=_env("IPERF_BIND", ""), metavar="SPEC",
-                    help="the same --bind the run was started with, so the "
-                         "matrix is retargeted the way it was deployed")
+                    help="the --bind the run was started with (default: read "
+                         "off the agents); any other is refused")
 
     st = sub.add_parser("status", help="one line per host: running? how fast?",
                         description="One line per host: the agent's last "
@@ -6675,7 +6846,10 @@ def build_parser():
                     help="seconds of history to reduce, 0 for everything the "
                          "reports hold (default: %(default)s)")
     ex.add_argument("--no-collect", action="store_true",
-                    help="export the reports already collected, no ssh")
+                    help="export the reports already collected, no ssh. "
+                         "Without it, nothing is exported, and the exit "
+                         "status is 1, if any host's report cannot be "
+                         "collected")
     ex.add_argument("--output", "-o", default="-",
                     help="results file to write ('-' for stdout, the default)")
     ex.add_argument("--append", action="store_true",
@@ -6816,6 +6990,10 @@ def build_parser():
                    help="write the data file (or find it already written) "
                         "and exit. `mx start` does this on every host before "
                         "any agent starts")
+    a.add_argument("--check-port", action="store_true",
+                   help="exit %d if this host's UDP port is already in use, "
+                        "0 if it is free. `mx start` and `mx reload` ask "
+                        "before they launch an agent" % PORT_HELD)
 
     sub.add_parser("help", help="every switch of every command, one page")
     return ap
